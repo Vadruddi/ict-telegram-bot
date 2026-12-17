@@ -125,6 +125,111 @@ class FullICTAnalysis:
     pd_arrays_h1: List[PDArrayZone]
     signal: Optional[ICTTradeSignal]
     watch_hint_ru: str
+    neely_top_down_dir: int = 0
+    neely_top_down_label: str = "🟡 НЕЙТРАЛЬНЫЙ (БАЛАНС)"
+
+
+def _compute_neely_top_down_vector(data: ICTAssetData) -> Tuple[int, str]:
+    """
+    Вычисляет точный Top-Down Вектор Гленна Нили (D1 + 288m векторная скорость Base-2 Log
+    + H1 канал Neely River + H1 MotionLine) для показа под сигналами ICT-бота.
+    """
+    from data_feed import aggregate_bars
+
+    def _log2(p: float) -> float:
+        return math.log2(max(p, 1e-9))
+
+    def _psych_dir(bars: List[Bar]) -> int:
+        sl = bars[-60:] if len(bars) > 60 else bars
+        if len(sl) < 6:
+            return 0
+        # Хронологические точки High/Low и скорость моноволн в Base-2 Log
+        pts: List[Tuple[int, float]] = []
+        u = 0
+        for b in sl:
+            pair = (b.low, b.high) if b.close >= b.open else (b.high, b.low)
+            for p in pair:
+                pts.append((u, _log2(p)))
+                u += 1
+        pivs = [pts[0]]
+        cur_d = 0
+        for pt in pts[1:]:
+            diff = pt[1] - pivs[-1][1]
+            if abs(diff) <= 1e-10:
+                continue
+            sd = 1 if diff > 0 else -1
+            if cur_d == 0:
+                cur_d = sd
+                pivs.append(pt)
+            elif sd == cur_d:
+                pivs[-1] = pt
+            else:
+                cur_d = sd
+                pivs.append(pt)
+        if len(pivs) < 4:
+            return 1 if sl[-1].close >= sl[0].open else -1
+        up_log, up_t, dn_log, dn_t = 0.0, 0, 0.0, 0
+        best_score, best_dir = -1.0, 1
+        for i in range(len(pivs) - 1):
+            dt = max(1, pivs[i + 1][0] - pivs[i][0])
+            dl = pivs[i + 1][1] - pivs[i][1]
+            ad = abs(dl)
+            d = 1 if dl >= 0 else -1
+            if d == 1:
+                up_log += ad
+                up_t += dt
+            else:
+                dn_log += ad
+                dn_t += dt
+            sc = ad * ((ad / dt) ** 0.5)
+            if sc > best_score:
+                best_score, best_dir = sc, d
+        avg_up = up_log / max(1, up_t)
+        avg_dn = dn_log / max(1, dn_t)
+        if avg_up > avg_dn * 1.25:
+            return 1
+        if avg_dn > avg_up * 1.25:
+            return -1
+        return best_dir
+
+    # D1 и фирменный 288m (17280 сек)
+    d1_dir = _psych_dir(data.bars_d1)
+    b288 = aggregate_bars(data.bars_h1, 17280)
+    m288_dir = _psych_dir(b288)
+
+    # H1 Neely River (Озеро vs Река) и H1 MotionLine
+    h1_sl = data.bars_h1[-44:] if len(data.bars_h1) > 44 else data.bars_h1
+    river_vote = 0.0
+    ml_dir = 0
+    if len(h1_sl) >= 10:
+        xs = [float(i) for i in range(len(h1_sl))]
+        ys = [_log2(b.close) for b in h1_sl]
+        n = len(xs)
+        mx, my = sum(xs) / n, sum(ys) / n
+        den = sum((x - mx) ** 2 for x in xs) or 1.0
+        slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / den
+        inter = my - slope * mx
+        res = sorted(y - (slope * x + inter) for x, y in zip(xs, ys))
+        width = max(res[min(n - 1, int(0.96 * (n - 1)))] - res[max(0, int(0.04 * (n - 1)))], 1e-5)
+        drift = slope * max(1, n - 1)
+        if abs(drift) >= 0.38 * width:
+            river_vote = 1.6 if drift > 0 else -1.6
+        # H1 MotionLine по последним локальным экстремумам
+        prev_hi = max(b.high for b in h1_sl[-14:-4])
+        prev_lo = min(b.low for b in h1_sl[-14:-4])
+        if h1_sl[-1].close > prev_hi:
+            ml_dir = 1
+        elif h1_sl[-1].close < prev_lo:
+            ml_dir = -1
+        else:
+            ml_dir = 1 if h1_sl[-1].close >= h1_sl[-6].close else -1
+
+    votes = 1.0 * d1_dir + 1.3 * m288_dir + river_vote + 0.9 * ml_dir
+    if votes >= 1.2:
+        return 1, "🟢 БЫЧИЙ"
+    if votes <= -1.2:
+        return -1, "🔴 МЕДВЕЖИЙ"
+    return 0, "🟡 НЕЙТРАЛЬНЫЙ (БАЛАНС)"
 
 
 def _round_p(asset: str, p: float) -> float:
@@ -872,6 +977,8 @@ def analyze_ict_full(data: ICTAssetData) -> FullICTAnalysis:
                 f"{_fmt_p(data.asset, htf.range_low)} – {_fmt_p(data.asset, htf.range_high)}, свипа ликвидности и подтверждения SMT."
             )
 
+    neely_dir, neely_lbl = _compute_neely_top_down_vector(data)
+
     return FullICTAnalysis(
         data=data,
         session=session,
@@ -886,4 +993,6 @@ def analyze_ict_full(data: ICTAssetData) -> FullICTAnalysis:
         pd_arrays_h1=pd_h1,
         signal=trade_signal,
         watch_hint_ru=watch_hint,
+        neely_top_down_dir=neely_dir,
+        neely_top_down_label=neely_lbl,
     )

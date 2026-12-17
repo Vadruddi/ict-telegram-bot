@@ -92,7 +92,8 @@ def init_db() -> None:
                     created_ts REAL NOT NULL,
                     closed_ts REAL,
                     initial_stop REAL,
-                    realized_r REAL DEFAULT 0.0
+                    realized_r REAL DEFAULT 0.0,
+                    neely_badge TEXT DEFAULT '🟡 нейтрал'
                 )
                 """
             )
@@ -101,6 +102,8 @@ def init_db() -> None:
                 conn.execute("ALTER TABLE signal_history ADD COLUMN initial_stop REAL")
             if "realized_r" not in cols:
                 conn.execute("ALTER TABLE signal_history ADD COLUMN realized_r REAL DEFAULT 0.0")
+            if "neely_badge" not in cols:
+                conn.execute("ALTER TABLE signal_history ADD COLUMN neely_badge TEXT DEFAULT '🟡 нейтрал'")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS price_alerts (
@@ -187,10 +190,10 @@ def register_new_signal(sig: ICTTradeSignal) -> None:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO signal_history
-                (signal_id, asset, direction, entry_price, closed_price, final_status, created_ts, closed_ts, initial_stop, realized_r)
-                VALUES (?, ?, ?, ?, NULL, 'OPEN', ?, NULL, ?, 0.0)
+                (signal_id, asset, direction, entry_price, closed_price, final_status, created_ts, closed_ts, initial_stop, realized_r, neely_badge)
+                VALUES (?, ?, ?, ?, NULL, 'OPEN', ?, NULL, ?, 0.0, ?)
                 """,
-                (sig.signal_id, sig.asset, sig.direction, sig.entry_price, sig.created_ts, sig.stop_loss),
+                (sig.signal_id, sig.asset, sig.direction, sig.entry_price, sig.created_ts, sig.stop_loss, sig.neely_badge),
             )
             conn.commit()
         finally:
@@ -421,7 +424,8 @@ def format_statistics_html(tz_offset_hours: int = 3) -> str:
         try:
             rows = conn.execute(
                 """
-                SELECT asset, direction, entry_price, closed_price, final_status, created_ts, closed_ts, COALESCE(realized_r, 0.0)
+                SELECT asset, direction, entry_price, closed_price, final_status, created_ts, closed_ts,
+                       COALESCE(realized_r, 0.0), COALESCE(neely_badge, '🟡 нейтрал')
                 FROM signal_history
                 WHERE final_status NOT IN ('OPEN', 'MANUAL_CLOSE')
                 ORDER BY COALESCE(closed_ts, created_ts) DESC
@@ -454,6 +458,15 @@ def format_statistics_html(tz_offset_hours: int = 3) -> str:
         sr = sum(float(r[7]) for r in sub)
         return f"  • {title}: <b>{w}+ / {l}−</b> (WR {100.0 * w / len(sub):.0f}%, <b>{sr:+.2f}R</b>)"
 
+    def _badge_line(is_trend: bool, title: str) -> str:
+        sub = [r for r in rows if ("тренд" in str(r[8])) == is_trend]
+        if not sub:
+            return f"  • {title}: пока нет закрытых"
+        w = sum(1 for r in sub if float(r[7]) > 0)
+        l = len(sub) - w
+        sr = sum(float(r[7]) for r in sub)
+        return f"  • {title}: <b>{w}+ / {l}−</b> (WR {100.0 * w / len(sub):.0f}%, <b>{sr:+.2f}R</b>)"
+
     st_map = {
         "TP3_WIN": "🏆 TP3",
         "TRAILED_PROFIT": "✅ TP1+TP2",
@@ -463,13 +476,13 @@ def format_statistics_html(tz_offset_hours: int = 3) -> str:
     }
     tz = datetime.timezone(datetime.timedelta(hours=tz_offset_hours))
     recent_lines = []
-    for asset, d, ep, cp, st, cts, clts, rr in rows[:10]:
+    for asset, d, ep, cp, st, cts, clts, rr, n_badge in rows[:10]:
         dt_s = datetime.datetime.fromtimestamp(float(clts or cts), tz).strftime("%d.%m %H:%M")
         ic = "🟢" if float(rr) > 0 else "🔴"
         sym = "XAU" if asset == "XAUUSD" else "BTC"
         cp_s = _fmt_p(asset, float(cp)) if cp is not None else "—"
         recent_lines.append(
-            f"  {ic} <code>{dt_s}</code> {sym} {'L' if int(d) == 1 else 'S'} ({_fmt_p(asset, float(ep))}→{cp_s}) · <b>{float(rr):+.2f}R</b> <i>{st_map.get(st, st)}</i>"
+            f"  {ic} <code>{dt_s}</code> {sym} {'L' if int(d) == 1 else 'S'} [{html.escape(str(n_badge))}] ({_fmt_p(asset, float(ep))}→{cp_s}) · <b>{float(rr):+.2f}R</b> <i>{st_map.get(st, st)}</i>"
         )
 
     return (
@@ -482,6 +495,9 @@ def format_statistics_html(tz_offset_hours: int = 3) -> str:
         "<b>По инструментам:</b>\n"
         f"{_asset_line('XAUUSD', '🥇 Золото')}\n"
         f"{_asset_line('BTCUSDT', '₿ Биткоин')}\n"
+        "<b>По значку Нили на входе:</b>\n"
+        f"{_badge_line(True, '🟢/🔴 По тренду Нили')}\n"
+        f"{_badge_line(False, '🟡 На нейтральном (жёлтый)')}\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         "<b>Последние закрытые сделки (до 10):</b>\n"
         + "\n".join(recent_lines)

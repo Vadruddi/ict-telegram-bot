@@ -496,6 +496,12 @@ def format_signal_message_html(sig: ICTTradeSignal, analysis: FullICTAnalysis) -
     asset = sig.asset
     emoji = "🟢" if sig.direction == 1 else "🔴"
     reasons_block = "\n".join(f"  • {html.escape(r)}" for r in sig.reasons_ru)
+    neely_sync = ""
+    if analysis.neely_top_down_dir == sig.direction:
+        neely_sync = "  <i>[✅ согласие с ICT]</i>"
+    elif analysis.neely_top_down_dir == -sig.direction:
+        neely_sync = "  <i>[⚠️ против ICT]</i>"
+
     return (
         f"{emoji} <b>ICT СИГНАЛ: {html.escape(sig.display_name)} — {sig.direction_str}</b>\n"
         f"<i>{html.escape(sig.model_name_ru)}</i>\n"
@@ -511,7 +517,8 @@ def format_signal_message_html(sig: ICTTradeSignal, analysis: FullICTAnalysis) -
         f"🧠 <b>Логика ICT ({sig.confidence_score:.0f}/100):</b>\n"
         f"{reasons_block}\n\n"
         f"⚡ <b>SMT ({html.escape(analysis.data.smt_display_name)}):</b> {html.escape(analysis.smt.summary_ru)}\n"
-        f"🕒 <b>Сессия NY:</b> {html.escape(analysis.session.killzone_ru)} ({analysis.session.ny_time_str})"
+        f"🕒 <b>Сессия NY:</b> {html.escape(analysis.session.killzone_ru)} ({analysis.session.ny_time_str})\n"
+        f"🧭 <b>Top-Down Вектор (Нили):</b> <b>{html.escape(analysis.neely_top_down_label)}</b>{neely_sync}"
     )
 
 
@@ -531,6 +538,7 @@ def format_full_digest_html(analysis: FullICTAnalysis) -> str:
         f"📊 <b>ICT РАЗБОР: {html.escape(d.display_name)}</b>\n"
         f"💵 <b>Цена:</b> <code>{_fmt_p(asset, d.last_price)}</code>  <i>({html.escape(d.source_label)})</i>\n"
         f"🧭 <b>HTF Bias (D1/H4):</b> <b>{bias_icon}</b>\n"
+        f"🧭 <b>Top-Down Вектор (Нили):</b> <b>{html.escape(analysis.neely_top_down_label)}</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"📐 <b>Dealing Range & IPDA (20 дней):</b>\n"
         f"  • <b>Зона:</b> {html.escape(htf.zone_ru)}\n"

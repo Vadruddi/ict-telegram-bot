@@ -1,11 +1,10 @@
 # -*- coding: utf-8 -*-
 """
-Генератор тёмных свечных PNG-графиков ICT для Telegram (1360x860):
+Генератор тёмных свечных PNG-графиков для ГИБРИДНОГО бота (Нили + ICT SMT/Свипы/FVG):
 - Японские свечи M15 или H1.
-- Зоны PD Arrays: FVG (зелёный/красный), IFVG, Order Block, Breaker Block, Unicorn Overlap (золотой).
-- Сессионные линии: Midnight Open (00:00 NY), Asian High/Low, PDH/PDL, HTF Equilibrium (50%).
-- Плашка SMT Divergence (Золото/Серебро или BTC/ETH) и активная Killzone / Silver Bullet.
-- Чёткие русские плашки уровней сделки: ВХОД, СТОП, TP1/БУ, TP2, TP3 (с защитой от наложения и Linux-шрифтами DejaVu).
+- Зоны имбалансов FVG (зелёный = бычий имбаланс, красный = медвежий имбаланс).
+- Плашка Top-Down Вектора Нили (🟢/🔴/🟡), поток H1 Neely River, MOAT и SMT (Серебро/Эфир).
+- Чёткие русские плашки уровней сделки: ВХОД, СТОП, TP1/БУ, TP2, TP3 (без запятых в ценах).
 """
 
 from __future__ import annotations
@@ -56,7 +55,7 @@ def render_ict_chart(
     override_signal: Optional[ICTTradeSignal] = None,
 ) -> Path:
     bars = analysis.data.bars_h1[-65:] if focus_tf == "H1" else analysis.data.bars_m15[-65:]
-    zones = analysis.pd_arrays_h1 if focus_tf == "H1" else analysis.pd_arrays_m15
+    fvgs = analysis.fvgs_h1 if focus_tf == "H1" else analysis.fvgs_m15
     sig = override_signal or analysis.signal
     asset = analysis.data.asset
     cur_p = analysis.data.last_price
@@ -77,33 +76,35 @@ def render_ict_chart(
     draw.rectangle([0, 0, W, 118], fill=(19, 25, 38, 255))
     draw.line([(0, 118), (W, 118)], fill=(45, 58, 84, 255), width=2)
 
-    bias_col = (46, 213, 115) if analysis.htf_range.bias_dir == 1 else (
-        (255, 92, 92) if analysis.htf_range.bias_dir == -1 else (245, 195, 68)
+    bias_col = (46, 213, 115) if analysis.neely_top_down_dir == 1 else (
+        (255, 92, 92) if analysis.neely_top_down_dir == -1 else (245, 195, 68)
     )
-    draw.text((24, 15), f"{analysis.data.display_name}  •  ICT Smart Money ({focus_tf})", font=f_title, fill=(242, 246, 252))
+    draw.text((24, 15), f"{analysis.data.display_name}  •  Гибрид Нили + ICT ({focus_tf})", font=f_title, fill=(242, 246, 252))
     draw.text(
         (24, 48),
-        f"Цена: {_fmt_p(asset, cur_p)}   |   Корреляция SMT: {analysis.data.smt_display_name} ({analysis.data.smt_last_price})   |   {analysis.session.ny_time_str}",
+        f"Цена: {_fmt_p(asset, cur_p)}   |   SMT пара: {analysis.data.smt_display_name} ({analysis.data.smt_last_price})   |   MOAT: {analysis.moat.oscillator:.0f}/100",
         font=f_sub,
         fill=(172, 186, 212),
     )
-    kz_line = f"{analysis.session.killzone_ru}  |  HTF: {analysis.htf_range.zone_ru}"
-    if len(kz_line) > 96:
-        kz_line = kz_line[:95] + "…"
-    draw.text((24, 78), kz_line, font=f_sub_b, fill=bias_col)
+    rv = analysis.nrt_h1.river
+    td_clean = analysis.neely_top_down_label.replace("🟢 ", "").replace("🔴 ", "").replace("🟡 ", "")
+    info_line = f"Нили Top-Down: {td_clean}  |  H1: {rv.environment_ru} ({rv.position_in_river_pct:.0f}% русла)"
+    if len(info_line) > 92:
+        info_line = info_line[:91] + "…"
+    draw.text((24, 78), info_line, font=f_sub_b, fill=bias_col)
 
-    # Правая плашка SMT Divergence
+    # Правая плашка SMT + Свипы
     smt_col = (46, 213, 115) if analysis.smt.direction == 1 else (
         (255, 92, 92) if analysis.smt.direction == -1 else (120, 146, 185)
     )
     draw.rounded_rectangle([W - 365, 16, W - 20, 104], radius=10, fill=(26, 34, 52, 255), outline=smt_col, width=2)
-    smt_title = analysis.smt.summary_ru
-    if len(smt_title) > 28:
-        smt_title = smt_title[:27] + "…"
-    draw.text((W - 350, 26), f"SMT: {smt_title}", font=f_sub_b, fill=smt_col)
-    sb_txt = analysis.session.silver_bullet_name if analysis.session.in_silver_bullet else ("ICT Macro АКТИВНО" if analysis.session.in_macro else "Обычное окно сессии")
-    draw.text((W - 350, 54), f"Время: {sb_txt}", font=f_small, fill=(214, 224, 242))
-    draw.text((W - 350, 76), f"DOL (Цель): {_fmt_p(asset, analysis.htf_range.dol_target)}", font=f_small, fill=(162, 176, 202))
+    smt_clean = analysis.smt.summary_ru.replace("🟢 ", "").replace("🔴 ", "")
+    if len(smt_clean) > 30:
+        smt_clean = smt_clean[:29] + "…"
+    draw.text((W - 350, 26), f"SMT: {smt_clean}", font=f_sub_b, fill=smt_col)
+    sw_txt = ", ".join(f"{sw.timeframe} {'▲' if sw.direction == 1 else '▼'}" for sw in analysis.sweeps) if analysis.sweeps else "нет активных"
+    draw.text((W - 350, 54), f"Свипы ликвидности: {sw_txt}", font=f_small, fill=(214, 224, 242))
+    draw.text((W - 350, 76), f"Активных FVG ({focus_tf}): {len(fvgs)}", font=f_small, fill=(162, 176, 202))
 
     # 2. ОБЛАСТЬ ГРАФИКА
     left_x, top_y = 32, 138
@@ -112,7 +113,7 @@ def render_ict_chart(
     plot_h = bot_y - top_y
 
     if not bars:
-        out = CHARTS_DIR / f"ICT_{asset}_{focus_tf}_{int(time.time())}.png"
+        out = CHARTS_DIR / f"HYB_{asset}_{focus_tf}_{int(time.time())}.png"
         img.convert("RGB").save(out, "PNG")
         return out
 
@@ -121,11 +122,8 @@ def render_ict_chart(
         all_p.extend([b.low, b.high])
     if sig and sig.asset == asset:
         all_p.extend([sig.entry_price, sig.stop_loss, sig.tp1, sig.tp2, sig.tp3])
-    if analysis.session.midnight_open:
-        all_p.append(analysis.session.midnight_open)
 
-    p_min = min(all_p)
-    p_max = max(all_p)
+    p_min, p_max = min(all_p), max(all_p)
     pad = max((p_max - p_min) * 0.08, cur_p * 0.001)
     p_min -= pad
     p_max += pad
@@ -146,44 +144,23 @@ def render_ict_chart(
         odraw.line([(left_x, gy), (right_x, gy)], fill=(30, 39, 58, 190), width=1)
         draw.text((right_x + 10, gy - 8), _fmt_p(asset, gp), font=f_mono, fill=(138, 154, 184))
 
-    # 3. ЗОНЫ PD ARRAYS (FVG / IFVG / OB / BREAKER / UNICORN)
+    # 3. ЗОНЫ ИМБАЛАНСОВ FVG
     ts_list = [b.timestamp for b in bars]
-    for z in zones:
+    for z in fvgs:
         y1, y2 = y_of(z.high), y_of(z.low)
         if y2 < top_y or y1 > bot_y:
             continue
         y1 = max(top_y, min(bot_y, y1))
         y2 = max(top_y, min(bot_y, y2))
-        # Находим стартовый индекс свечи
         sx = left_x + 4
         for idx, bts in enumerate(ts_list):
             if bts >= z.created_ts:
                 sx = x_of(idx)
                 break
-        if z.kind == "UNICORN":
-            col = (255, 212, 68, 52)
-            bcol = (255, 212, 68, 200)
-        elif z.direction == 1:
-            col = (46, 213, 115, 36) if z.kind == "FVG" else (56, 182, 255, 34)
-            bcol = (46, 213, 115, 160) if z.kind == "FVG" else (56, 182, 255, 160)
-        else:
-            col = (255, 92, 92, 36) if z.kind == "FVG" else (210, 110, 255, 34)
-            bcol = (255, 92, 92, 160) if z.kind == "FVG" else (210, 110, 255, 160)
+        col = (46, 213, 115, 42) if z.direction == 1 else (255, 92, 92, 42)
+        bcol = (46, 213, 115, 175) if z.direction == 1 else (255, 92, 92, 175)
         odraw.rectangle([sx, y1, right_x - 2, y2], fill=col, outline=bcol, width=1)
-        odraw.text((sx + 4, max(top_y + 2, y1 + 2)), f"{z.kind}", font=f_small, fill=bcol)
-
-    # Сессионные линии (Midnight Open, Asian High/Low)
-    def _hline_note(p: Optional[float], label: str, col: Tuple[int, int, int, int]):
-        if p is None:
-            return
-        ly = y_of(p)
-        if top_y <= ly <= bot_y:
-            odraw.line([(left_x, ly), (right_x, ly)], fill=col, width=1)
-            odraw.text((left_x + 8, max(top_y + 2, ly - 15)), f"{label}: {_fmt_p(asset, p)}", font=f_small, fill=col)
-
-    _hline_note(analysis.session.midnight_open, "Midnight Open (00:00 NY)", (178, 132, 255, 210))
-    _hline_note(analysis.session.asian_high, "Asian High", (255, 177, 66, 165))
-    _hline_note(analysis.session.asian_low, "Asian Low", (255, 177, 66, 165))
+        odraw.text((sx + 4, max(top_y + 2, y1 + 2)), "FVG", font=f_small, fill=bcol)
 
     clipped = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     clipped.paste(overlay.crop((left_x, top_y, right_x, bot_y)), (left_x, top_y))
@@ -195,8 +172,7 @@ def render_ict_chart(
     body_w = max(3, int(step_x * 0.58))
     for i, b in enumerate(bars):
         cx = x_of(i)
-        is_up = b.close >= b.open
-        col = (46, 213, 115) if is_up else (255, 92, 92)
+        col = (46, 213, 115) if b.close >= b.open else (255, 92, 92)
         draw.line([(cx, y_of(b.high)), (cx, y_of(b.low))], fill=col, width=1)
         y_o, y_c = y_of(b.open), y_of(b.close)
         top_b, bot_b = min(y_o, y_c), max(y_o, y_c)
@@ -204,7 +180,7 @@ def render_ict_chart(
             bot_b = top_b + 2
         draw.rectangle([cx - body_w // 2, top_b, cx + body_w // 2, bot_b], fill=col)
 
-    # 5. УРОВНИ СДЕЛКИ (ВХОД, СТОП, TP1/БУ, TP2, TP3)
+    # 5. УРОВНИ СДЕЛКИ
     used_ys: List[int] = []
 
     def _draw_level(price: float, title: str, col: Tuple[int, int, int]):
@@ -231,15 +207,14 @@ def render_ict_chart(
     else:
         _draw_level(cur_p, "ЦЕНА", (108, 196, 255))
 
-    # 6. НИЖНЯЯ ЛЕГЕНДА
     draw.text(
         (left_x, bot_y + 18),
-        "Зоны: Зелёный/Красный = FVG  |  Голубой/Фиолетовый = OB/Breaker  |  Золотой = Unicorn (BB+FVG)  |  Фиолетовая линия = Midnight Open (00:00 NY)",
+        "Свечной график + зоны имбалансов FVG (Зелёный = бычий FVG, Красный = медвежий FVG)  |  Ядро Гленна Нили + ICT (SMT / Свипы / FVG)",
         font=f_small,
         fill=(146, 162, 192),
     )
 
-    out_path = CHARTS_DIR / f"ICT_{asset}_{focus_tf}_{int(time.time())}.png"
+    out_path = CHARTS_DIR / f"HYB_{asset}_{focus_tf}_{int(time.time())}.png"
     try:
         old = sorted(CHARTS_DIR.glob("*.png"), key=lambda p: p.stat().st_mtime)
         for p in old[:-40]:

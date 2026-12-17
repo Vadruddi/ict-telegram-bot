@@ -34,6 +34,7 @@ class ICTAssetData:
     source_label: str
     last_price: float
     bars_d1: List[Bar]
+    bars_288m: List[Bar]            # Фирменный 1/5 суток Гленна Нили (17280 сек)
     bars_h4: List[Bar]
     bars_h1: List[Bar]
     bars_m15: List[Bar]
@@ -126,25 +127,32 @@ def fetch_btc_with_eth_smt() -> ICTAssetData:
     btc_sym = cfg.get("btc_spot_symbol", "BTC-USDT")
     eth_sym = cfg.get("eth_spot_symbol", "ETH-USDT")
     try:
-        d1 = _fetch_bingx_spot(btc_sym, "1d", 90)
+        d1 = _fetch_bingx_spot(btc_sym, "1d", 160)
         h4 = _fetch_bingx_spot(btc_sym, "4h", 200)
-        h1 = _fetch_bingx_spot(btc_sym, "1h", 300)
-        m15 = _fetch_bingx_spot(btc_sym, "15m", 300)
-        m5 = _fetch_bingx_spot(btc_sym, "5m", 240)
-        m1 = _fetch_bingx_spot(btc_sym, "1m", 60)
+        h1 = _fetch_bingx_spot(btc_sym, "1h", 500)
+        m15 = _fetch_bingx_spot(btc_sym, "15m", 500)
+        m5 = _fetch_bingx_spot(btc_sym, "5m", 500)
+        m1 = _fetch_bingx_spot(btc_sym, "1m", 500)
         eth_h1 = _fetch_bingx_spot(eth_sym, "1h", 200)
         eth_m15 = _fetch_bingx_spot(eth_sym, "15m", 240)
         source = f"BingX Spot ({btc_sym} + SMT {eth_sym})"
     except Exception:
-        d1 = _fetch_binance_spot("BTCUSDT", "1d", 90)
+        d1 = _fetch_binance_spot("BTCUSDT", "1d", 160)
         h4 = _fetch_binance_spot("BTCUSDT", "4h", 200)
-        h1 = _fetch_binance_spot("BTCUSDT", "1h", 300)
-        m15 = _fetch_binance_spot("BTCUSDT", "15m", 300)
-        m5 = _fetch_binance_spot("BTCUSDT", "5m", 240)
-        m1 = _fetch_binance_spot("BTCUSDT", "1m", 60)
+        h1 = _fetch_binance_spot("BTCUSDT", "1h", 500)
+        m15 = _fetch_binance_spot("BTCUSDT", "15m", 500)
+        m5 = _fetch_binance_spot("BTCUSDT", "5m", 500)
+        m1 = _fetch_binance_spot("BTCUSDT", "1m", 500)
         eth_h1 = _fetch_binance_spot("ETHUSDT", "1h", 200)
         eth_m15 = _fetch_binance_spot("ETHUSDT", "15m", 240)
         source = "Spot Reserve (BTCUSDT + SMT ETHUSDT)"
+
+    comb288: Dict[int, Bar] = {}
+    for b in aggregate_bars(h1, 17280):
+        comb288[b.timestamp] = b
+    for b in aggregate_bars(m15, 17280):
+        comb288[b.timestamp] = b
+    b288 = [comb288[k] for k in sorted(comb288.keys())]
 
     last_p = m1[-1].close if m1 else m15[-1].close
     eth_last = eth_m15[-1].close if eth_m15 else (eth_h1[-1].close if eth_h1 else 0.0)
@@ -154,6 +162,7 @@ def fetch_btc_with_eth_smt() -> ICTAssetData:
         source_label=source,
         last_price=round(last_p, 1),
         bars_d1=d1,
+        bars_288m=b288,
         bars_h4=h4,
         bars_h1=h1,
         bars_m15=m15,
@@ -246,20 +255,20 @@ def _shift_bars(bars: List[Bar], delta: float, decimals: int = 2) -> List[Bar]:
 def fetch_gold_with_silver_smt() -> ICTAssetData:
     cfg = load_settings()
     try:
-        d1 = _fetch_bingx_swap("NCCOGOLD2USD-USDT", "1d", 90)
+        d1 = _fetch_bingx_swap("NCCOGOLD2USD-USDT", "1d", 160)
         h4 = _fetch_bingx_swap("NCCOGOLD2USD-USDT", "4h", 200)
-        h1 = _fetch_bingx_swap("NCCOGOLD2USD-USDT", "1h", 300)
-        m15 = _fetch_bingx_swap("NCCOGOLD2USD-USDT", "15m", 300)
-        m5 = _fetch_bingx_swap("NCCOGOLD2USD-USDT", "5m", 240)
-        m1 = _fetch_bingx_swap("NCCOGOLD2USD-USDT", "1m", 60)
+        h1 = _fetch_bingx_swap("NCCOGOLD2USD-USDT", "1h", 500)
+        m15 = _fetch_bingx_swap("NCCOGOLD2USD-USDT", "15m", 500)
+        m5 = _fetch_bingx_swap("NCCOGOLD2USD-USDT", "5m", 500)
+        m1 = _fetch_bingx_swap("NCCOGOLD2USD-USDT", "1m", 500)
         source = "Forex Spot XAUUSD"
     except Exception:
-        d1 = _fetch_gate_swap("XAU_USDT", "1d", 90)
+        d1 = _fetch_gate_swap("XAU_USDT", "1d", 160)
         h4 = _fetch_gate_swap("XAU_USDT", "4h", 200)
-        h1 = _fetch_gate_swap("XAU_USDT", "1h", 300)
-        m15 = _fetch_gate_swap("XAU_USDT", "15m", 300)
-        m5 = _fetch_gate_swap("XAU_USDT", "5m", 240)
-        m1 = _fetch_gate_swap("XAU_USDT", "1m", 60)
+        h1 = _fetch_gate_swap("XAU_USDT", "1h", 500)
+        m15 = _fetch_gate_swap("XAU_USDT", "15m", 500)
+        m5 = _fetch_gate_swap("XAU_USDT", "5m", 500)
+        m1 = _fetch_gate_swap("XAU_USDT", "1m", 500)
         source = "Spot XAUUSD Reserve"
 
     # Калибровка Золота к межбанку Swissquote + ручной сдвиг брокера
@@ -297,6 +306,13 @@ def fetch_gold_with_silver_smt() -> ICTAssetData:
             xag_h1 = _shift_bars(xag_h1, sd, 3)
             xag_m15 = _shift_bars(xag_m15, sd, 3)
 
+    comb288: Dict[int, Bar] = {}
+    for b in aggregate_bars(h1, 17280):
+        comb288[b.timestamp] = b
+    for b in aggregate_bars(m15, 17280):
+        comb288[b.timestamp] = b
+    b288 = [comb288[k] for k in sorted(comb288.keys())]
+
     last_p = m1[-1].close if m1 else m15[-1].close
     xag_last = xag_m15[-1].close if xag_m15 else (xag_h1[-1].close if xag_h1 else 0.0)
     return ICTAssetData(
@@ -305,6 +321,7 @@ def fetch_gold_with_silver_smt() -> ICTAssetData:
         source_label=source,
         last_price=round(last_p, 2),
         bars_d1=d1,
+        bars_288m=b288,
         bars_h4=h4,
         bars_h1=h1,
         bars_m15=m15,

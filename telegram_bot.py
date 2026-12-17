@@ -43,7 +43,7 @@ MAIN_REPLY_KEYBOARD = {
         [{"text": "🥇 Золото (XAUUSD)"}, {"text": "₿ Биткоин (BTC)"}],
         [{"text": "📊 Статистика"}, {"text": "🔔 Алерты"}],
         [{"text": "📌 Активные сделки"}, {"text": "⚙️ Настройки"}],
-        [{"text": "❓ Памятка ICT"}],
+        [{"text": "❓ Памятка Гибрид"}],
     ],
     "resize_keyboard": True,
     "is_persistent": True,
@@ -175,7 +175,7 @@ class ICTBotService:
         self._scan_thread = threading.Thread(target=self._scan_loop, name="ICTScan", daemon=True)
         self._poll_thread.start()
         self._scan_thread.start()
-        self.log(f"ICT-бот @{self.bot_username} запущен! Сканируем Золото (+SMT Серебро) и BTC (+SMT ETH).")
+        self.log(f"Гибрид-бот (Нили + ICT) @{self.bot_username} запущен! Сканируем Золото (+SMT Серебро) и BTC (+SMT ETH).")
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -246,12 +246,12 @@ class ICTBotService:
             if cfg.get("quiet_mode_enabled", True)
             else "Круглосуточно 24/7"
         )
-        sens = "Строгий (A+ Killzone/SMT/Unicorn)" if cfg.get("signal_sensitivity") == "strict" else "Стандарт ICT"
+        sens = "Строгий A+ (Нили + 2 ICT-фактора или SMT)" if cfg.get("signal_sensitivity") == "strict" else "Стандарт Гибрид (Нили + ≥1 ICT)"
         txt = (
-            f"⚙️ <b>НАСТРОЙКИ ICT-БОТА</b>\n"
+            f"⚙️ <b>НАСТРОЙКИ ГИБРИД-БОТА (НИЛИ + ICT)</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"🥇 <b>Депозит Золото (MT5):</b> <code>${cfg['gold_deposit_usd']:,.0f}</code>\n"
-            f"₿ <b>Депозит Биткоин (BingX):</b> <code>${cfg['btc_deposit_usd']:,.0f}</code>\n"
+            f"🥇 <b>Депозит Золото (MT5):</b> <code>${cfg['gold_deposit_usd']:.0f}</code>\n"
+            f"₿ <b>Депозит Биткоин (BingX):</b> <code>${cfg['btc_deposit_usd']:.0f}</code>\n"
             f"🛡 <b>Риск на сделку:</b> <code>{cfg['risk_percent']}%</code>\n"
             f"🕒 <b>Режим сигналов:</b> {q_txt}\n"
             f"🎚 <b>Фильтр:</b> {sens}\n"
@@ -278,7 +278,7 @@ class ICTBotService:
                     {"text": "🌙 24/7 Всегда", "callback_data": "hours:24_7"},
                 ],
                 [
-                    {"text": "⚖️ Стандарт ICT", "callback_data": "sens:normal"},
+                    {"text": "⚖️ Стандарт Гибрид", "callback_data": "sens:normal"},
                     {"text": "💎 Строгий A+", "callback_data": "sens:strict"},
                 ],
             ]
@@ -320,12 +320,12 @@ class ICTBotService:
 
         if text.startswith("/start"):
             welcome = (
-                "👋 <b>Добро пожаловать в сигнальный бот ICT (Smart Money Concepts)!</b>\n\n"
-                "Бот анализирует <b>Золото (XAUUSD)</b> и <b>Биткоин (BTC-USDT)</b> по системе Майкла Хаддлстона (ICT):\n"
-                "• ⚡ <b>SMT Divergence</b> в реальном времени (<b>Золото vs Серебро XAGUSD</b> и <b>BTC vs Эфир ETH-USDT</b>)\n"
-                "• 📐 <b>IPDA, Premium/Discount, FVG, IFVG, Order Blocks, Breaker, Unicorn, OTE</b>\n"
-                "• 🕒 <b>Killzones (London / NY), Silver Bullet, Macros, Midnight Open (AMD)</b>\n"
-                "• 🛡 Полное ведение сделок 24/7 (TP1/БУ → TP2 → TP3 / Стоп) + одноразовые <b>🔔 Алерты</b>.\n\n"
+                "👋 <b>Добро пожаловать в Гибрид-бот (Гленн Нили + ICT Smart Sniper)!</b>\n\n"
+                "Бот объединяет лучшее из двух систем для <b>Золота (XAUUSD)</b> и <b>Биткоина (BTC-USDT)</b>:\n"
+                "• 🌊 <b>Ядро Гленна Нили (NEoWave + Neely River + MOAT):</b> точный Top-Down вектор (D1/288m/H1) и объективный стоп NRT\n"
+                "• ⚡ <b>3 фильтра ICT (Умный снайпер):</b> <b>SMT Divergence</b> (Золото/Серебро, BTC/ETH), <b>Свипы ликвидности</b> и <b>Имбалансы (FVG)</b>\n"
+                "• 🧭 <b>Строгий гейт Нили:</b> против кружочка Нили сигналы не открываются (на жёлтом — можно в обе стороны)\n"
+                "• 🛡 Полное ведение сделок 24/7 (TP1/БУ → TP2 → TP3 / Стоп), <b>📊 Статистика</b> и одноразовые <b>🔔 Алерты</b>.\n\n"
                 "👇 <b>Выберите действие кнопками внизу:</b>"
             )
             self.send_text(chat_id, welcome, reply_markup=MAIN_REPLY_KEYBOARD)
@@ -457,7 +457,7 @@ class ICTBotService:
             if not trades:
                 self.send_text(chat_id, "📌 Активных сделок сейчас нет. Бот сканирует рынки каждую минуту.", MAIN_REPLY_KEYBOARD)
                 return
-            lines = ["📌 <b>АКТИВНЫЕ СДЕЛКИ ICT:</b>\n"]
+            lines = ["📌 <b>АКТИВНЫЕ СДЕЛКИ (ГИБРИД НИЛИ + ICT):</b>\n"]
             btns = []
             for tr in trades:
                 cur_a = self.latest_analysis.get(tr.asset)
@@ -477,13 +477,17 @@ class ICTBotService:
             self.send_text(chat_id, t, reply_markup=kb)
             return
 
-        if "Памятка ICT" in text:
+        if "Памятка" in text:
             guide = (
-                "📘 <b>КАК РАБОТАЕТ ICT-БОТ (SMART MONEY CONCEPTS):</b>\n\n"
-                "1️⃣ <b>Top-Down Bias (D1/H4):</b> бот определяет Dealing Range (Premium > 50% для продаж, Discount < 50% для покупок) и главный магнит ликвидности (DOL / ERL).\n"
-                "2️⃣ <b>SMT Divergence:</b> сверяет <b>Золото с Серебром</b> и <b>BTC с Эфиром</b> на H1 и M15 — раскорреляция подтверждает манипуляцию умных денег.\n"
-                "3️⃣ <b>Модели входа M15:</b> ICT 2022 Model (Sweep → MSS + Displacement → FVG), Unicorn (Breaker + FVG), Silver Bullet (03–04 / 10–11 / 14–15 NY) и SMT + PD Array.\n"
-                "4️⃣ <b>Ведение третями:</b> на TP1 закрываем 1/3 и сразу ставим стоп в БУ; на TP2 закрываем 1/3 и переносим стоп на TP1; финальную 1/3 тянем к TP3 (DOL ≥ 3:1)."
+                "📘 <b>КАК РАБОТАЕТ ГИБРИД-БОТ (ГЛЕНН НИЛИ + ICT):</b>\n\n"
+                "1️⃣ <b>Ядро Гленна Нили (1-в-1):</b> бот строит волновые графики D1 / 288m / H1 / M15, определяет Top-Down кружочек (🟢 Бычий / 🔴 Медвежий / 🟡 Нейтральный), фазу Neely River, MOAT и находит точки входа (Type 1, Reverse Logic, Bargain Hunters) с объективным стопом NRT.\n"
+                "2️⃣ <b>Строгий гейт Нили:</b> против кружочка Нили сделка запрещена. На 🟡 нейтральном рынке входы разрешены в обе стороны и учитываются отдельно в статистике.\n"
+                "3️⃣ <b>3 инструмента ICT (Умный снайпер):</b>\n"
+                "  • ⚡ <b>SMT Divergence</b> (Золото vs Серебро, BTC vs ETH на H1/M15) — встречный SMT сразу блокирует вход.\n"
+                "  • 💧 <b>Свипы ликвидности</b> (H1/M15) — снятие стопов перед разворотом.\n"
+                "  • 📐 <b>Имбалансы (FVG)</b> (H1/M15) — подтверждение импульса и зон возврата.\n"
+                "  Сигнал Нили отправляется <b>только</b> если его подтверждает хотя бы 1 фактор ICT (в строгом режиме — 2 фактора или попутный SMT).\n"
+                "4️⃣ <b>Ведение третями 24/7:</b> TP1 (+1.25R) → закрыть 1/3 и стоп в БУ; TP2 (+2.20R) → закрыть 1/3 и стоп на TP1; TP3 (≥ 3.25R) → финальная 1/3."
             )
             self.send_text(chat_id, guide, reply_markup=MAIN_REPLY_KEYBOARD)
             return

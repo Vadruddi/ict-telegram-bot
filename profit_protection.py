@@ -256,14 +256,14 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
                             f"• Сделка закрыта <b>В ПЛЮСЕ</b> благодаря ранее взятому TP1!"
                         )
                         st = "BREAKEVEN_AFTER_TP1"
-                        real_r = 0.33
+                        real_r = 0.42
                     else:
                         msg = (
                             f"✅ <b>ТРЕЙЛИНГ-СТОП В ПРИБЫЛИ — {html.escape(tr.display_name)}</b>\n\n"
                             f"• Финальная 1/3 закрыта по стопу на уровне TP1 (<code>{_fmt_p(asset, tr.current_stop)}</code>)."
                         )
                         st = "TRAILED_PROFIT"
-                        real_r = 1.33
+                        real_r = 1.57
                     conn.execute("DELETE FROM active_trades WHERE signal_id = ?", (tr.signal_id,))
                     conn.execute(
                         "UPDATE signal_history SET closed_price = ?, final_status = ?, closed_ts = ?, realized_r = ? WHERE signal_id = ?",
@@ -274,7 +274,7 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
 
                 # 2. TP3
                 if (d == 1 and hi_probe >= tr.tp3) or (d == -1 and lo_probe <= tr.tp3):
-                    tp3_r = round((1.00 + 2.00 + abs(tr.tp3 - tr.entry_price) / risk_r) / 3.0, 2)
+                    tp3_r = round((1.25 + 2.20 + abs(tr.tp3 - tr.entry_price) / risk_r) / 3.0, 2)
                     msg = (
                         f"🏆 <b>ЦЕЛЬ TP3 ДОСТИГНУТА ({cur_r:+.1f}R) — {html.escape(tr.display_name)}!</b>\n\n"
                         f"• Направление: <b>{'LONG' if d == 1 else 'SHORT'}</b> (вход <code>{_fmt_p(asset, tr.entry_price)}</code>)\n"
@@ -512,64 +512,52 @@ def format_signal_message_html(sig: ICTTradeSignal, analysis: FullICTAnalysis) -
     asset = sig.asset
     emoji = "🟢" if sig.direction == 1 else "🔴"
     reasons_block = "\n".join(f"  • {html.escape(r)}" for r in sig.reasons_ru)
-    neely_sync = ""
-    if analysis.neely_top_down_dir == sig.direction:
-        neely_sync = "  <i>[✅ согласие с ICT]</i>"
-    elif analysis.neely_top_down_dir == -sig.direction:
-        neely_sync = "  <i>[⚠️ против ICT]</i>"
+    ict_block = "\n".join(f"  • {html.escape(c)}" for c in sig.ict_confirmations) if sig.ict_confirmations else "  • —"
+    neely_sync = "  <i>[✅ по тренду Нили]</i>" if analysis.neely_top_down_dir == sig.direction else "  <i>[🟡 нейтральный фон]</i>"
 
     return (
-        f"{emoji} <b>ICT СИГНАЛ: {html.escape(sig.display_name)} — {sig.direction_str}</b>\n"
+        f"{emoji} <b>ГИБРИД НИЛИ+ICT: {html.escape(sig.display_name)} — {sig.direction_str}</b>\n"
         f"<i>{html.escape(sig.model_name_ru)}</i>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"🎯 <b>Цена входа:</b> <code>{_fmt_p(asset, sig.entry_price)}</code>\n"
-        f"🛑 <b>Стоп-лосс ICT:</b> <code>{_fmt_p(asset, sig.stop_loss)}</code>\n"
+        f"🛑 <b>Стоп-лосс NRT:</b> <code>{_fmt_p(asset, sig.stop_loss)}</code>\n"
         f"🛡 <b>TP1 (1/3 + Стоп в БУ):</b> <code>{_fmt_p(asset, sig.tp1)}</code>\n"
         f"💰 <b>TP2 (1/3 + Стоп на TP1):</b> <code>{_fmt_p(asset, sig.tp2)}</code>\n"
-        f"🏆 <b>TP3 (ERL / DOL):</b> <code>{_fmt_p(asset, sig.tp3)}</code>  <i>(R:R = {sig.rr_ratio}:1)</i>\n"
+        f"🏆 <b>TP3 (Финальная 1/3):</b> <code>{_fmt_p(asset, sig.tp3)}</code>  <i>(R:R = {sig.rr_ratio}:1)</i>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"📦 <b>Объём ({sig.risk_percent_used}% риска):</b>\n"
         f"<code>{html.escape(sig.position_size_label)}</code>\n\n"
-        f"🧠 <b>Логика ICT ({sig.confidence_score:.0f}/100):</b>\n"
+        f"🧠 <b>Ядро Нили ({sig.confidence_score:.0f}/100):</b>\n"
         f"{reasons_block}\n\n"
-        f"⚡ <b>SMT ({html.escape(analysis.data.smt_display_name)}):</b> {html.escape(analysis.smt.summary_ru)}\n"
-        f"🕒 <b>Сессия NY:</b> {html.escape(analysis.session.killzone_ru)} ({analysis.session.ny_time_str})\n"
-        f"🧭 <b>Top-Down Вектор (Нили):</b> <b>{html.escape(analysis.neely_top_down_label)}</b>{neely_sync}"
+        f"⚡ <b>Подтверждения ICT (Умный снайпер):</b>\n"
+        f"{ict_block}\n\n"
+        f"🧭 <b>Top-Down Вектор (Нили):</b> <b>{html.escape(analysis.neely_top_down_label)}</b>{neely_sync}\n"
+        f"📊 <b>Индекс MOAT:</b> {html.escape(analysis.moat.state_ru)}"
     )
 
 
 def format_full_digest_html(analysis: FullICTAnalysis) -> str:
     d = analysis.data
     asset = d.asset
-    htf = analysis.htf_range
-    bias_icon = "🟢 БЫЧИЙ (BSL)" if htf.bias_dir == 1 else ("🔴 МЕДВЕЖИЙ (SSL)" if htf.bias_dir == -1 else "🟡 БАЛАНС")
-    s = analysis.session
-    mid_txt = f"<code>{_fmt_p(asset, s.midnight_open)}</code>" if s.midnight_open else "—"
-    asia_txt = f"<code>{_fmt_p(asset, s.asian_low)} – {_fmt_p(asset, s.asian_high)}</code>" if (s.asian_low and s.asian_high) else "—"
-    pd_txt = f"<code>{_fmt_p(asset, s.pdl)} – {_fmt_p(asset, s.pdh)}</code>" if (s.pdl and s.pdh) else "—"
-    sw_txt = analysis.sweep_m15.label_ru if analysis.sweep_m15 else (analysis.sweep_h1.label_ru if analysis.sweep_h1 else "нет активного свипа")
-    pd_list = ", ".join(f"{z.kind} ({'▲' if z.direction == 1 else '▼'})" for z in analysis.pd_arrays_m15[-4:]) or "нет свежих зон"
+    rv = analysis.nrt_h1.river
+    sw_txt = ", ".join(sw.label_ru for sw in analysis.sweeps) if analysis.sweeps else "нет активных свипов"
+    fvg_m15_txt = ", ".join(f"{'▲' if z.direction == 1 else '▼'} {_fmt_p(asset, z.low)}–{_fmt_p(asset, z.high)}" for z in analysis.fvgs_m15[-3:]) or "нет свежих FVG"
 
     return (
-        f"📊 <b>ICT РАЗБОР: {html.escape(d.display_name)}</b>\n"
+        f"📊 <b>ГИБРИДНЫЙ РАЗБОР (НИЛИ + ICT): {html.escape(d.display_name)}</b>\n"
         f"💵 <b>Цена:</b> <code>{_fmt_p(asset, d.last_price)}</code>  <i>({html.escape(d.source_label)})</i>\n"
-        f"🧭 <b>HTF Bias (D1/H4):</b> <b>{bias_icon}</b>\n"
         f"🧭 <b>Top-Down Вектор (Нили):</b> <b>{html.escape(analysis.neely_top_down_label)}</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"📐 <b>Dealing Range & IPDA (20 дней):</b>\n"
-        f"  • <b>Зона:</b> {html.escape(htf.zone_ru)}\n"
-        f"  • <b>Диапазон H4:</b> <code>{_fmt_p(asset, htf.range_low)}</code> | EQ <code>{_fmt_p(asset, htf.equilibrium)}</code> | <code>{_fmt_p(asset, htf.range_high)}</code>\n"
-        f"  • <b>Цель ликвидности (DOL):</b> <code>{_fmt_p(asset, htf.dol_target)}</code>\n"
+        f"🌊 <b>Neely River (H1) + MOAT:</b>\n"
+        f"  • <b>Среда:</b> {html.escape(rv.environment_ru)} (<b>{rv.position_in_river_pct:.0f}%</b> русла, Speed {rv.river_speed_pct:.0f}%)\n"
+        f"  • <b>Берега H1:</b> Юг <code>{_fmt_p(asset, rv.south_bank)}</code> | Центр <code>{_fmt_p(asset, rv.center_line)}</code> | Север <code>{_fmt_p(asset, rv.north_bank)}</code>\n"
+        f"  • <b>Кто у руля:</b> {html.escape(analysis.nrt_h1.dominant_group_ru)}\n"
+        f"  • <b>Индекс MOAT:</b> {html.escape(analysis.moat.state_ru)}\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"⚡ <b>SMT Divergence ({html.escape(d.smt_display_name)} = {d.smt_last_price}):</b>\n"
-        f"  • {html.escape(analysis.smt.details_ru)}\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"🕒 <b>Время и Уровни сессии ({s.ny_time_str}):</b>\n"
-        f"  • <b>Killzone:</b> {html.escape(s.killzone_ru)}\n"
-        f"  • <b>Midnight Open:</b> {mid_txt} | <b>Азия:</b> {asia_txt}\n"
-        f"  • <b>Вчера (PDL–PDH):</b> {pd_txt}\n"
-        f"  • <b>Свип ликвидности:</b> {html.escape(sw_txt)}\n"
-        f"  • <b>Активные PD Arrays M15:</b> {html.escape(pd_list)}\n\n"
-        f"🎯 <b>План ICT сейчас:</b>\n"
+        f"⚡ <b>3 инструмента ICT (SMT / Свипы / FVG):</b>\n"
+        f"  • <b>SMT ({html.escape(d.smt_display_name)} = {d.smt_last_price}):</b> {html.escape(analysis.smt.details_ru)}\n"
+        f"  • <b>Свипы (H1/M15):</b> {html.escape(sw_txt)}\n"
+        f"  • <b>Имбалансы FVG (M15):</b> {html.escape(fvg_m15_txt)}\n\n"
+        f"🎯 <b>План гибрида сейчас:</b>\n"
         f"{html.escape(analysis.watch_hint_ru)}"
     )

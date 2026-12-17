@@ -134,21 +134,20 @@ def run_headless() -> None:
 
 
 def run_self_test() -> None:
-    print("=== САМОПРОВЕРКА ICT BOT (XAUUSD+XAGUSD SMT & BTC+ETH SMT) ===", flush=True)
+    print("=== САМОПРОВЕРКА ГИБРИДА (НИЛИ + ICT SMT/СВИПЫ/FVG) ===", flush=True)
     svc = ICTBotService()
     for asset in ("XAUUSD", "BTCUSDT"):
         a = svc.run_single_asset_analysis(asset)
         p_h1 = render_ict_chart(a, focus_tf="H1")
         p_m15 = render_ict_chart(a, focus_tf="M15")
         print(f"\n[{asset}] {a.data.display_name} = {a.data.last_price} | SMT {a.data.smt_display_name} = {a.data.smt_last_price}")
-        print(f"  Сессия NY: {a.session.ny_time_str} | {a.session.killzone_ru}")
-        print(f"  HTF Dealing Range: {a.htf_range.zone_ru} | DOL: {a.htf_range.dol_target}")
-        print(f"  SMT Divergence: {a.smt.details_ru}")
-        print(f"  PD Arrays M15: {len(a.pd_arrays_m15)} | MSS={a.mss_m15_dir} | CISD={a.cisd_m15_dir}")
+        print(f"  Top-Down Нили: {a.neely_top_down_label} | H1 River: {a.nrt_h1.river.environment_ru} ({a.nrt_h1.river.position_in_river_pct}%)")
+        print(f"  MOAT: {a.moat.state_ru}")
+        print(f"  SMT: {a.smt.details_ru} | Свипы: {len(a.sweeps)} | FVG M15: {len(a.fvgs_m15)}")
         print(f"  Сигнал сейчас: {a.signal.model_name_ru if a.signal else a.watch_hint_ru}")
         print(f"  PNG графики: {p_h1.name} ({p_h1.stat().st_size} б), {p_m15.name} ({p_m15.stat().st_size} б)")
         _ = format_full_digest_html(a)
-    print("\n=== ВСЕ МОДУЛИ ICT ПРОШЛИ ПРОВЕРКУ БЕЗ ОШИБОК ===", flush=True)
+    print("\n=== ВСЕ МОДУЛИ ГИБРИДА ПРОШЛИ ПРОВЕРКУ БЕЗ ОШИБОК ===", flush=True)
 
 
 def main() -> None:

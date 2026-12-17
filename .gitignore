@@ -1,0 +1,9 @@
+settings.json
+*.tmp
+.env
+signals.db
+signals.db-journal
+charts/
+__pycache__/
+*.py[cod]
+*.log

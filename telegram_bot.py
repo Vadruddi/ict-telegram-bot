@@ -298,7 +298,7 @@ class ICTBotService:
         if alerts:
             lines.append("<b>Активные алерты:</b>")
             for al in alerts:
-                p_str = f"{al.target_price:,.2f}" if al.asset == "XAUUSD" else f"{al.target_price:,.1f}"
+                p_str = f"{al.target_price:.2f}" if al.asset == "XAUUSD" else f"{al.target_price:.1f}"
                 arrow = "📈 ≥" if al.condition == "ABOVE" else "📉 ≤"
                 lines.append(f"  • {html.escape(al.display_name)}: {arrow} <code>{p_str}</code>")
                 rows.append([{"text": f"✖ Удалить {al.asset} {p_str}", "callback_data": f"alert_del:{al.alert_id}"}])
@@ -384,8 +384,8 @@ class ICTBotService:
                 cur_p = cur_a.data.last_price if cur_a else target_p
                 disp = "🥇 Золото (XAUUSD)" if asset == "XAUUSD" else "₿ Биткоин (BTC-USDT)"
                 rec = add_price_alert(chat_id, asset, disp, target_p, cur_p)
-                p_str = f"{rec.target_price:,.2f}" if asset == "XAUUSD" else f"{rec.target_price:,.1f}"
-                c_str = f"{cur_p:,.2f}" if asset == "XAUUSD" else f"{cur_p:,.1f}"
+                p_str = f"{rec.target_price:.2f}" if asset == "XAUUSD" else f"{rec.target_price:.1f}"
+                c_str = f"{cur_p:.2f}" if asset == "XAUUSD" else f"{cur_p:.1f}"
                 cond = "📈 при росте" if rec.condition == "ABOVE" else "📉 при падении"
                 self.send_text(
                     chat_id,

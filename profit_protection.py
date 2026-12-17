@@ -121,7 +121,7 @@ def init_db() -> None:
 
 
 def _fmt_p(asset: str, p: float) -> str:
-    return f"{p:,.2f}" if asset == "XAUUSD" else f"{p:,.1f}"
+    return f"{p:.2f}" if asset == "XAUUSD" else f"{p:.1f}"
 
 
 def get_active_trades(asset: Optional[str] = None) -> List[ActiveTradeRecord]:

@@ -1,0 +1,20 @@
+FROM python:3.12-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    fonts-dejavu-core \
+    tzdata \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY config.py data_feed.py ict_engine.py chart_renderer.py profit_protection.py telegram_bot.py main.py ./
+
+ENV PYTHONUNBUFFERED=1
+ENV PORT=7860
+
+EXPOSE 7860
+
+CMD ["python", "main.py", "--headless"]

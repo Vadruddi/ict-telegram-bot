@@ -108,6 +108,7 @@ class ICTTradeSignal:
     position_size_label: str
     model_name_ru: str
     reasons_ru: List[str]
+    neely_badge: str = "🟡 нейтрал"  # "🟢 тренд", "🔴 тренд" или "🟡 нейтрал"
 
 
 @dataclass
@@ -725,6 +726,7 @@ def analyze_ict_full(data: ICTAssetData) -> FullICTAnalysis:
     session = compute_session_context(data)
     htf = compute_htf_dealing_range(data)
     smt = compute_smt_divergence(data)
+    neely_dir, neely_lbl = _compute_neely_top_down_vector(data)
 
     sweep_h1 = detect_liquidity_sweep(data.bars_h1, "H1", session, lookback=24)
     sweep_m15 = detect_liquidity_sweep(data.bars_m15, "M15", session, lookback=24)
@@ -834,6 +836,13 @@ def analyze_ict_full(data: ICTAssetData) -> FullICTAnalysis:
             )
             break
 
+    # ЖЁСТКИЙ ФИЛЬТР ПО ИНДИКАТОРУ НИЛИ:
+    # Если Нили 🔴 МЕДВЕЖИЙ -> LONG запрещён; если 🟢 БЫЧИЙ -> SHORT запрещён; если 🟡 НЕЙТРАЛЬНЫЙ -> можно в любую сторону!
+    if candidate_dir != 0 and neely_dir != 0 and candidate_dir == -neely_dir:
+        candidate_dir = 0
+        score = 0.0
+        reasons = []
+
     # --- СИСТЕМА БАЛЛОВ CONFLUENCE (SMT, HTF BIAS, H1 ORDER FLOW, KILLZONES, MIDNIGHT OPEN, OTE) ---
     if candidate_dir != 0:
         # 1. SMT Divergence (Золото/Серебро или BTC/ETH)
@@ -938,6 +947,13 @@ def analyze_ict_full(data: ICTAssetData) -> FullICTAnalysis:
 
         bucket = int(time.time() // 1800)
         sig_id = f"ICT_{data.asset}_{'L' if candidate_dir == 1 else 'S'}_{bucket}"
+        if neely_dir == 1:
+            n_badge = "🟢 тренд"
+        elif neely_dir == -1:
+            n_badge = "🔴 тренд"
+        else:
+            n_badge = "🟡 нейтрал"
+
         trade_signal = ICTTradeSignal(
             signal_id=sig_id,
             asset=data.asset,
@@ -958,6 +974,7 @@ def analyze_ict_full(data: ICTAssetData) -> FullICTAnalysis:
             position_size_label=pos_label,
             model_name_ru=model_name,
             reasons_ru=reasons,
+            neely_badge=n_badge,
         )
         watch_hint = "Сформирован активный сигнал ICT!"
     else:
@@ -976,8 +993,6 @@ def analyze_ict_full(data: ICTAssetData) -> FullICTAnalysis:
                 f"Старший диапазон в балансе ({htf.zone_ru}). Ждём выхода к границам "
                 f"{_fmt_p(data.asset, htf.range_low)} – {_fmt_p(data.asset, htf.range_high)}, свипа ликвидности и подтверждения SMT."
             )
-
-    neely_dir, neely_lbl = _compute_neely_top_down_vector(data)
 
     return FullICTAnalysis(
         data=data,

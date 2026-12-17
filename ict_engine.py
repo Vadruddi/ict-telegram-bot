@@ -1,16 +1,17 @@
 # -*- coding: utf-8 -*-
 """
-ГИБРИДНОЕ ЯДРО: Полная система Гленна Нили (NEoWave + Neely River + M.O.A.T.)
-+ 3 снайперских инструмента ICT:
-  1. SMT Divergence (Золото vs Серебро XAGUSD и Биткоин vs Эфир ETH-USDT на H1 и M15)
-  2. Liquidity Sweeps (Свипы ликвидности на H1 и M15)
-  3. Fair Value Gaps / FVG (Имбалансы на H1 и M15)
+ГИБРИДНОЕ ЯДРО v2.1: Полная система Гленна Нили (NEoWave + Neely River + M.O.A.T.)
++ 2 проверенных 30-дневным тестом инструмента ICT (Свипы и запоздалый H1 Type 1 удалены):
+  1. SMT Divergence (Золото vs Серебро XAGUSD и Биткоин vs Эфир ETH-USDT на H1 и M15) — щит от ложных пробоев.
+  2. Имбалансы FVG (H1 и M15) — подтверждение реального импульса + щит от входа в стену встречного FVG.
 
-Правила гибрида («Умный снайпер»):
+Правила гибрида:
 - Полное совпадение Top-Down кружочка Нили (🟢 БЫЧИЙ / 🔴 МЕДВЕЖИЙ / 🟡 НЕЙТРАЛЬНЫЙ) с первым ботом 1-в-1.
 - Строгий запрет входа против цвета кружочка Нили (на 🟢 только LONG, на 🔴 только SHORT, на 🟡 можно в обе стороны).
-- Встречная SMT-дивергенция против сигнала жёстко блокирует вход.
-- Сигнал Нили уходит в Telegram ТОЛЬКО если его подтверждает хотя бы 1 фактор ICT (SMT / Свип / Имбаланс FVG).
+- Щит SMT: встречная SMT-дивергенция против сигнала жёстко блокирует вход.
+- Щит FVG: запрещён вход прямо в встречный имбаланс FVG в пределах 1.0 ATR перед ценой.
+- Сетапы входа: поток H1 Neely River (Bargain Hunters / Ускорение) + M15 NEoWave Type 1 (с обязательным свежим/близким FVG).
+- В режиме «Строгий A+» свежий/близкий попутный FVG обязателен для ВСЕХ входов.
 """
 
 from __future__ import annotations
@@ -451,18 +452,17 @@ def analyze_ict_full(data: ICTAssetData) -> FullICTAnalysis:
     else:
         td_dir, td_lbl = 0, "🟡 НЕЙТРАЛЬНЫЙ (БАЛАНС)"
 
-    # 2. ТРИ ИНСТРУМЕНТА ICT: SMT + СВИПЫ + ИМБАЛАНСЫ FVG
+    # 2. ИНСТРУМЕНТЫ ICT: SMT + ИМБАЛАНСЫ FVG (Свипы удалены — 30-дневный тест показал, что они снижают WR!)
     smt = compute_smt(data)
     sweeps: List[SweepInfo] = []
-    for tf_lbl, bset in (("H1", data.bars_h1), ("M15", data.bars_m15)):
-        sw = detect_sweeps(bset, tf_lbl)
-        if sw is not None:
-            sweeps.append(sw)
     fvgs_h1 = detect_fvgs(data.bars_h1, "H1")
     fvgs_m15 = detect_fvgs(data.bars_m15, "M15")
 
     # 3. ПОИСК БАЗОВОГО СИГНАЛА ПО ЯДРУ НИЛИ
+    #    (Запоздалый H1 Type 1 и контртрендовый MOAT_BANK убраны — на 30-дневном тесте они давали убыток;
+    #     оставлены сильнейшие импульсные сетапы: H1 Neely River Bargain Hunters / Ускорение и M15 NEoWave Type 1.)
     candidate_dir = 0
+    setup_code = ""
     score = 0.0
     reasons: List[str] = []
     setup_title = ""
@@ -470,14 +470,10 @@ def analyze_ict_full(data: ICTAssetData) -> FullICTAnalysis:
 
     if neo_m15.type1_confirmed_dir != 0 and nrt_m15.motion_line_dir == neo_m15.type1_confirmed_dir:
         candidate_dir = neo_m15.type1_confirmed_dir
+        setup_code = "TYPE1_M15"
         score += 48.0
-        setup_title = "Гибрид: NEoWave Type 1 + ICT Подтверждение"
+        setup_title = "Гибрид: M15 NEoWave Type 1 + FVG + SMT"
         reasons.append(neo_m15.type1_note)
-    elif neo_h1.type1_confirmed_dir != 0 and nrt_m15.motion_line_dir == neo_h1.type1_confirmed_dir:
-        candidate_dir = neo_h1.type1_confirmed_dir
-        score += 52.0
-        setup_title = "Гибрид: H1 NEoWave Type 1 + ICT Подтверждение"
-        reasons.append(neo_h1.type1_note)
 
     if candidate_dir == 0 and river_h1.environment in ("RIVER_UP", "RIVER_DOWN"):
         r_dir = 1 if river_h1.environment == "RIVER_UP" else -1
@@ -488,35 +484,32 @@ def analyze_ict_full(data: ICTAssetData) -> FullICTAnalysis:
         if in_good_zone and m15_turned:
             if nrt_h1.dominant_group_code == "BARGAIN_HUNTERS" or (25.0 <= nrt_m15.pullback_retracement_pct <= 72.0):
                 candidate_dir = r_dir
+                setup_code = "BARGAIN_HUNTERS"
                 score += 44.0
-                setup_title = "Гибрид: Neely River Bargain Hunters + ICT"
+                setup_title = "Гибрид: Neely River Bargain Hunters + SMT/FVG"
                 reasons.append(f"H1 «{river_h1.environment_ru}», откат в зоне {river_h1.position_in_river_pct:.0f}% русла.")
             elif 25.0 < river_h1.position_in_river_pct < 75.0 and river_m15.river_speed_pct >= 110.0:
                 candidate_dir = r_dir
+                setup_code = "RIVER_SPEED"
                 score += 42.0
-                setup_title = "Гибрид: Neely River Ускорение + ICT"
+                setup_title = "Гибрид: Neely River Ускорение + SMT/FVG"
                 reasons.append(f"Ускорение потока (River Speed {river_m15.river_speed_pct:.0f}%) в середине реки.")
-
-    if candidate_dir == 0 and m15_last_mono is not None:
-        if moat.oscillator <= 23.0 and river_h1.position_in_river_pct <= 26.0 and m15_last_mono.direction == 1 and td_dir >= 0:
-            candidate_dir = 1
-            score += 40.0
-            setup_title = "Гибрид: MOAT Отбой от Южного берега + ICT"
-            reasons.append(f"Перепроданность MOAT ({moat.oscillator:.0f}/100) у Южного берега.")
-        elif moat.oscillator >= 77.0 and river_h1.position_in_river_pct >= 74.0 and m15_last_mono.direction == -1 and td_dir <= 0:
-            candidate_dir = -1
-            score += 40.0
-            setup_title = "Гибрид: MOAT Отбой от Северного берега + ICT"
-            reasons.append(f"Перекупленность MOAT ({moat.oscillator:.0f}/100) у Северного берега.")
 
     # 4. ПРАВИЛО #1: СТРОГО НЕ ИДТИ ПРОТИВ КРУЖОЧКА НИЛИ (🟢 только LONG, 🔴 только SHORT, 🟡 можно оба)
     if candidate_dir != 0 and td_dir != 0 and candidate_dir == -td_dir:
         candidate_dir = 0
 
-    # 5. ПРАВИЛО #2 («УМНЫЙ СНАЙПЕР» ICT):
+    # 5. ПРАВИЛО #2 (ICT SMT-ЩИТ + ДВОЙНОЙ FVG-ФИЛЬТР):
     #    - Встречная SMT блокирует вход!
-    #    - Требуется хотя бы 1 подтверждение ICT (SMT / Свип / Имбаланс FVG по направлению сделки)!
+    #    - Встречный FVG прямо перед ценой (в пределах 1.0 ATR) блокирует вход («не бьёмся лбом в стену»)!
+    #    - Реальный попутный FVG = свежий M15 (<= 1.5 ч) ИЛИ опора на FVG (<= 0.9 ATR):
+    #        * В режиме Стандарт (normal): обязателен для M15 Type 1; для Реки H1 даёт усиление.
+    #        * В режиме Строгий A+ (strict): обязателен для ВСЕХ входов.
     ict_confirms: List[str] = []
+    block_reason_ru = ""
+    strict_mode = cfg.get("signal_sensitivity") == "strict"
+    now_bar_ts = (data.bars_m15[-1].timestamp + 900) if data.bars_m15 else int(time.time())
+
     if candidate_dir != 0:
         # Доп. баллы Нили (как в первом боте)
         if td_dir == candidate_dir:
@@ -542,44 +535,63 @@ def analyze_ict_full(data: ICTAssetData) -> FullICTAnalysis:
         if moat.in_fast_vacuum:
             score += 6.0
 
-        # Проверка 3 факторов ICT
-        # А) Встречная SMT — ЖЁСТКИЙ БЛОК!
+        # Базовая оценка Нили должна быть >= 58 (до бонусов ICT, чтобы слабые сетапы не протаскивались)
+        if score < 58.0:
+            candidate_dir = 0
+
+    if candidate_dir != 0:
+        atr_m15 = (
+            sum(b.high - b.low for b in data.bars_m15[-16:]) / max(1, len(data.bars_m15[-16:]))
+            if data.bars_m15
+            else cur_p * 0.002
+        )
+        same_fvgs = [z for z in (fvgs_m15 + fvgs_h1) if z.direction == candidate_dir]
+        opp_fvgs = [z for z in (fvgs_m15 + fvgs_h1) if z.direction == -candidate_dir]
+
+        near_fvg = [z for z in same_fvgs if (z.low - atr_m15 * 0.9) <= cur_p <= (z.high + atr_m15 * 0.9)]
+        fresh_fvg = [z for z in fvgs_m15 if z.direction == candidate_dir and (now_bar_ts - z.created_ts) <= 6 * 900]
+        opp_wall = [
+            z for z in opp_fvgs
+            if (candidate_dir == 1 and cur_p < z.high and (z.low - cur_p) <= atr_m15 * 1.0)
+            or (candidate_dir == -1 and cur_p > z.low and (cur_p - z.high) <= atr_m15 * 1.0)
+        ]
+
+        # А) Щит от встречной SMT
         if smt.direction == -candidate_dir:
+            block_reason_ru = f"вход заблокирован встречной SMT ({smt.summary_ru})"
+            candidate_dir = 0
+        # Б) Щит от стены встречного FVG прямо перед ценой
+        elif opp_wall:
+            wz = opp_wall[-1]
+            block_reason_ru = f"вход заблокирован встречным FVG ({wz.timeframe}: {_fmt_p(data.asset, wz.low)}–{_fmt_p(data.asset, wz.high)})"
             candidate_dir = 0
         else:
-            if smt.direction == candidate_dir:
-                ict_confirms.append(f"⚡ SMT Divergence: {smt.details_ru}")
-                score += 14.0 if "H1" in smt.timeframes else 10.0
-
-            # Б) Свип ликвидности по направлению
-            same_sw = [sw for sw in sweeps if sw.direction == candidate_dir]
-            if same_sw:
-                ict_confirms.append("🎯 " + ", ".join(sw.label_ru for sw in same_sw))
-                score += 10.0
-
-            # В) Имбаланс FVG (M15 или H1) по направлению (цена в зоне или опирается на свежий FVG)
-            atr_m15 = sum(b.high - b.low for b in data.bars_m15[-14:]) / max(1, len(data.bars_m15[-14:])) if data.bars_m15 else cur_p * 0.002
-            all_fvg = [z for z in (fvgs_m15 + fvgs_h1) if z.direction == candidate_dir]
-            near_fvg = [z for z in all_fvg if (z.low - atr_m15 * 1.2) <= cur_p <= (z.high + atr_m15 * 1.2)]
-            if near_fvg:
-                fz = near_fvg[-1]
-                ict_confirms.append(f"🟪 Имбаланс FVG ({fz.timeframe}): {_fmt_p(data.asset, fz.low)}–{_fmt_p(data.asset, fz.high)}")
-                score += 8.0
-            elif all_fvg:
-                # Есть активный свежий FVG-поддержка/сопротивление позади цены по тренду
-                fz = all_fvg[-1]
-                if (candidate_dir == 1 and cur_p >= fz.low) or (candidate_dir == -1 and cur_p <= fz.high):
-                    ict_confirms.append(f"🟪 Поддержка FVG ({fz.timeframe}): {_fmt_p(data.asset, fz.low)}–{_fmt_p(data.asset, fz.high)}")
-                    score += 5.0
-
-            # ЖЁСТКОЕ УСЛОВИЕ «УМНОГО СНАЙПЕРА»: минимум 1 подтверждение ICT обязательно!
-            if not ict_confirms:
+            has_real_fvg = bool(near_fvg or fresh_fvg)
+            # Для M15 Type 1 (и для всех сетапов в Строгом режиме A+) свежий/близкий FVG ОБЯЗАТЕЛЕН!
+            if (setup_code == "TYPE1_M15" or strict_mode) and not has_real_fvg:
+                block_reason_ru = "ждём свежий или близкий попутный имбаланс FVG"
                 candidate_dir = 0
+            else:
+                if smt.direction == candidate_dir:
+                    ict_confirms.append(f"⚡ Попутная SMT: {smt.details_ru}")
+                    score += 10.0 if "H1" in smt.timeframes else 7.0
+                else:
+                    ict_confirms.append("🛡 Щит SMT чист: встречной дивергенции нет")
 
-    min_threshold = 70.0 if cfg.get("signal_sensitivity") == "strict" else 60.0
+                if fresh_fvg:
+                    fz = fresh_fvg[-1]
+                    ict_confirms.append(f"🟪 Свежий импульсный FVG (M15): {_fmt_p(data.asset, fz.low)}–{_fmt_p(data.asset, fz.high)}")
+                    score += 8.0
+                elif near_fvg:
+                    fz = near_fvg[-1]
+                    ict_confirms.append(f"🟪 Опора на FVG ({fz.timeframe}): {_fmt_p(data.asset, fz.low)}–{_fmt_p(data.asset, fz.high)}")
+                    score += 6.0
+
+                ict_confirms.append("🛡 Путь чист: встречных FVG-стен перед входом нет")
+
     trade_signal: Optional[ICTTradeSignal] = None
 
-    if candidate_dir != 0 and score >= min_threshold and data.bars_m15:
+    if candidate_dir != 0 and data.bars_m15:
         recent_b = data.bars_m15[-16:]
         atr_m15 = sum(b.high - b.low for b in recent_b) / max(1, len(recent_b))
         buf = max(tick * 3, atr_m15 * 0.35)
@@ -590,10 +602,14 @@ def analyze_ict_full(data: ICTAssetData) -> FullICTAnalysis:
 
         if candidate_dir == 1:
             s_lo = min(nrt_m15.motion_stop_price, min(b.low for b in data.bars_m15[-5:]))
+            if neo_m15.primary_pattern and neo_m15.primary_pattern.expected_next_dir == 1:
+                s_lo = min(s_lo, neo_m15.primary_pattern.invalidation_price)
             stop_dist = min(max(cur_p - (s_lo - buf), min_d), max_d)
             stop_loss = _round_p(data.asset, cur_p - stop_dist)
         else:
             s_hi = max(nrt_m15.motion_stop_price, max(b.high for b in data.bars_m15[-5:]))
+            if neo_m15.primary_pattern and neo_m15.primary_pattern.expected_next_dir == -1:
+                s_hi = max(s_hi, neo_m15.primary_pattern.invalidation_price)
             stop_dist = min(max((s_hi + buf) - cur_p, min_d), max_d)
             stop_loss = _round_p(data.asset, cur_p + stop_dist)
 
@@ -609,14 +625,14 @@ def analyze_ict_full(data: ICTAssetData) -> FullICTAnalysis:
         risk_usd, pos_lbl = _format_position_size(data.asset, cur_p, stop_loss, dep, used_risk)
 
         n_badge = "🟢 тренд" if td_dir == 1 else ("🔴 тренд" if td_dir == -1 else "🟡 нейтрал")
-        sig_id = f"HYB_{data.asset}_{'L' if candidate_dir == 1 else 'S'}_{int(time.time() // 1800)}"
+        sig_id = f"HYB_{data.asset}_{'L' if candidate_dir == 1 else 'S'}_{int(time.time())}"
         trade_signal = ICTTradeSignal(
             signal_id=sig_id,
             asset=data.asset,
             display_name=data.display_name,
             direction=candidate_dir,
             direction_str="LONG (ПОКУПКА)" if candidate_dir == 1 else "SHORT (ПРОДАЖА)",
-            entry_timeframe="M15 (Гибрид Нили D1/288m/H1 + ICT SMT/Свип/FVG)",
+            entry_timeframe="M15 (Гибрид Нили D1/288m/H1 + Щит SMT/FVG)",
             created_ts=time.time(),
             entry_price=_round_p(data.asset, cur_p),
             stop_loss=stop_loss,
@@ -633,11 +649,12 @@ def analyze_ict_full(data: ICTAssetData) -> FullICTAnalysis:
             neely_badge=n_badge,
             ict_confirmations=ict_confirms,
         )
-        watch_hint = "Сформирован снайперский гибридный сигнал Нили + ICT!"
+        watch_hint = "Сформирован снайперский гибридный сигнал Нили + SMT/FVG!"
     else:
+        blk = f" ({block_reason_ru})" if block_reason_ru else ""
         watch_hint = (
             f"Top-Down Нили: {td_lbl} | H1: {river_h1.environment_ru} ({river_h1.position_in_river_pct:.0f}% русла) | "
-            f"SMT: {smt.summary_ru}. Ждём совпадения точки входа Нили с SMT, свипом или имбалансом FVG."
+            f"SMT: {smt.summary_ru}{blk}. Ждём чистый вход по Нили без встречного SMT и FVG-стены."
         )
 
     return FullICTAnalysis(

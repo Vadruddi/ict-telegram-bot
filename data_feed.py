@@ -147,10 +147,10 @@ def fetch_btc_with_eth_smt() -> ICTAssetData:
         eth_m15 = _fetch_binance_spot("ETHUSDT", "15m", 240)
         source = "Spot Reserve (BTCUSDT + SMT ETHUSDT)"
 
-    comb288: Dict[int, Bar] = {}
-    for b in aggregate_bars(h1, 17280):
-        comb288[b.timestamp] = b
-    for b in aggregate_bars(m15, 17280):
+    comb288: Dict[int, Bar] = {b.timestamp: b for b in aggregate_bars(h1, 17280)}
+    m15_288 = aggregate_bars(m15, 17280)
+    # Пропускаем самый первый (неполный на стыке) бакет из m15, чтобы не затереть полный бар из H1
+    for b in m15_288[1:]:
         comb288[b.timestamp] = b
     b288 = [comb288[k] for k in sorted(comb288.keys())]
 
@@ -306,10 +306,10 @@ def fetch_gold_with_silver_smt() -> ICTAssetData:
             xag_h1 = _shift_bars(xag_h1, sd, 3)
             xag_m15 = _shift_bars(xag_m15, sd, 3)
 
-    comb288: Dict[int, Bar] = {}
-    for b in aggregate_bars(h1, 17280):
-        comb288[b.timestamp] = b
-    for b in aggregate_bars(m15, 17280):
+    comb288: Dict[int, Bar] = {b.timestamp: b for b in aggregate_bars(h1, 17280)}
+    m15_288 = aggregate_bars(m15, 17280)
+    # Пропускаем самый первый (неполный на стыке) бакет из m15, чтобы не затереть полный бар из H1
+    for b in m15_288[1:]:
         comb288[b.timestamp] = b
     b288 = [comb288[k] for k in sorted(comb288.keys())]
 

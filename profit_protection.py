@@ -234,7 +234,7 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
                 risk_r = max(abs(tr.entry_price - tr.initial_stop), 1e-8)
                 cur_r = ((cur_p - tr.entry_price) * d) / risk_r
 
-                recent_m1 = [b for b in (analysis.data.bars_m1[-3:] if analysis.data.bars_m1 else []) if b.timestamp >= int(tr.created_ts)]
+                recent_m1 = [b for b in (analysis.data.bars_m1[-10:] if analysis.data.bars_m1 else []) if b.timestamp >= int(tr.created_ts)]
                 hi_probe = max([cur_p] + [b.high for b in recent_m1])
                 lo_probe = min([cur_p] + [b.low for b in recent_m1])
 
@@ -244,7 +244,7 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
                         msg = (
                             f"🛑 <b>СТОП-ЛОСС СРАБОТАЛ — {html.escape(tr.display_name)}</b>\n\n"
                             f"• Направление: <b>{'LONG' if d == 1 else 'SHORT'}</b>\n"
-                            f"• Вход: <code>{_fmt_p(asset, tr.entry_price)}</code> → Стоп ICT: <code>{_fmt_p(asset, tr.current_stop)}</code>\n"
+                            f"• Вход: <code>{_fmt_p(asset, tr.entry_price)}</code> → Стоп NRT: <code>{_fmt_p(asset, tr.current_stop)}</code>\n"
                             f"• Результат: <b>-1.0R</b>."
                         )
                         st = "STOP_LOSS"
@@ -279,7 +279,7 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
                         f"🏆 <b>ЦЕЛЬ TP3 ДОСТИГНУТА ({cur_r:+.1f}R) — {html.escape(tr.display_name)}!</b>\n\n"
                         f"• Направление: <b>{'LONG' if d == 1 else 'SHORT'}</b> (вход <code>{_fmt_p(asset, tr.entry_price)}</code>)\n"
                         f"• Цена: <code>{_fmt_p(asset, cur_p)}</code> (TP3: <code>{_fmt_p(asset, tr.tp3)}</code>)\n"
-                        f"• <b>Действие:</b> зафиксируйте финальную 1/3 позиции — цель ликвидности (DOL) взята!"
+                        f"• <b>Действие:</b> зафиксируйте финальную 1/3 позиции — финальная цель TP3 взята!"
                     )
                     conn.execute("DELETE FROM active_trades WHERE signal_id = ?", (tr.signal_id,))
                     conn.execute(
@@ -291,12 +291,13 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
 
                 # 3. TP2
                 if ((d == 1 and hi_probe >= tr.tp2) or (d == -1 and lo_probe <= tr.tp2)) and tr.status in ("OPEN", "TP1_BE"):
+                    part_txt = "две трети (<b>2/3</b> — TP1 и TP2 пройдены разом)" if tr.status == "OPEN" else "вторую <b>1/3</b>"
                     conn.execute("UPDATE active_trades SET status = 'TP2_LOCKED', current_stop = ? WHERE signal_id = ?", (tr.tp1, tr.signal_id))
                     msg = (
                         f"💰 <b>ЦЕЛЬ TP2 ВЗЯТА ({cur_r:+.1f}R) — {html.escape(tr.display_name)}</b>\n\n"
                         f"• Цена: <code>{_fmt_p(asset, cur_p)}</code> (TP2: <code>{_fmt_p(asset, tr.tp2)}</code>)\n"
                         f"• <b>Действие:</b>\n"
-                        f"  1) Закройте вторую <b>1/3</b> в прибыль.\n"
+                        f"  1) Закройте {part_txt} в прибыль.\n"
                         f"  2) Перенесите стоп остатка на уровень TP1: <code>{_fmt_p(asset, tr.tp1)}</code>.\n"
                         f"  3) Ждём финальный TP3: <code>{_fmt_p(asset, tr.tp3)}</code>."
                     )
@@ -385,7 +386,7 @@ def evaluate_price_alerts(analysis: FullICTAnalysis) -> List[Tuple[int, str]]:
         conn = sqlite3.connect(DB_PATH)
         try:
             for al in alerts:
-                recent_m1 = [b for b in (analysis.data.bars_m1[-3:] if analysis.data.bars_m1 else []) if b.timestamp >= int(al.created_ts)]
+                recent_m1 = [b for b in (analysis.data.bars_m1[-10:] if analysis.data.bars_m1 else []) if b.timestamp >= int(al.created_ts)]
                 hi_p = max([cur_p] + [b.high for b in recent_m1])
                 lo_p = min([cur_p] + [b.low for b in recent_m1])
                 if (al.condition == "ABOVE" and hi_p >= al.target_price) or (al.condition == "BELOW" and lo_p <= al.target_price):
@@ -437,7 +438,7 @@ def format_statistics_html(tz_offset_hours: int = 3) -> str:
 
     if not rows:
         return (
-            "📊 <b>СТАТИСТИКА СДЕЛОК ICT-БОТА</b>\n"
+            "📊 <b>СТАТИСТИКА ГИБРИД-БОТА (НИЛИ + SMT/FVG)</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             f"<i>Закрытых сделок пока нет (в работе сейчас: {open_cnt}).</i>\n\n"
             "Как только первая сделка закроется по TP1/БУ, TP2, TP3 или стоп-лоссу, "
@@ -486,7 +487,7 @@ def format_statistics_html(tz_offset_hours: int = 3) -> str:
         )
 
     return (
-        "📊 <b>СТАТИСТИКА СДЕЛОК ICT-БОТА</b>\n"
+        "📊 <b>СТАТИСТИКА ГИБРИД-БОТА (НИЛИ + SMT/FVG)</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         f"📈 <b>Всего закрыто:</b> <code>{len(rows)}</code>  (в работе: {open_cnt})\n"
         f"✅ <b>Плюсов:</b> <code>{len(wins)}</code>  |  🛑 <b>Минусов:</b> <code>{len(losses)}</code>\n"
@@ -540,11 +541,11 @@ def format_full_digest_html(analysis: FullICTAnalysis) -> str:
     d = analysis.data
     asset = d.asset
     rv = analysis.nrt_h1.river
-    sw_txt = ", ".join(sw.label_ru for sw in analysis.sweeps) if analysis.sweeps else "нет активных свипов"
     fvg_m15_txt = ", ".join(f"{'▲' if z.direction == 1 else '▼'} {_fmt_p(asset, z.low)}–{_fmt_p(asset, z.high)}" for z in analysis.fvgs_m15[-3:]) or "нет свежих FVG"
+    fvg_h1_txt = ", ".join(f"{'▲' if z.direction == 1 else '▼'} {_fmt_p(asset, z.low)}–{_fmt_p(asset, z.high)}" for z in analysis.fvgs_h1[-2:]) or "нет свежих FVG"
 
     return (
-        f"📊 <b>ГИБРИДНЫЙ РАЗБОР (НИЛИ + ICT): {html.escape(d.display_name)}</b>\n"
+        f"📊 <b>ГИБРИДНЫЙ РАЗБОР (НИЛИ + SMT/FVG): {html.escape(d.display_name)}</b>\n"
         f"💵 <b>Цена:</b> <code>{_fmt_p(asset, d.last_price)}</code>  <i>({html.escape(d.source_label)})</i>\n"
         f"🧭 <b>Top-Down Вектор (Нили):</b> <b>{html.escape(analysis.neely_top_down_label)}</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
@@ -554,10 +555,10 @@ def format_full_digest_html(analysis: FullICTAnalysis) -> str:
         f"  • <b>Кто у руля:</b> {html.escape(analysis.nrt_h1.dominant_group_ru)}\n"
         f"  • <b>Индекс MOAT:</b> {html.escape(analysis.moat.state_ru)}\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"⚡ <b>3 инструмента ICT (SMT / Свипы / FVG):</b>\n"
+        f"⚡ <b>Фильтры ICT (SMT + Имбалансы FVG):</b>\n"
         f"  • <b>SMT ({html.escape(d.smt_display_name)} = {d.smt_last_price}):</b> {html.escape(analysis.smt.details_ru)}\n"
-        f"  • <b>Свипы (H1/M15):</b> {html.escape(sw_txt)}\n"
-        f"  • <b>Имбалансы FVG (M15):</b> {html.escape(fvg_m15_txt)}\n\n"
+        f"  • <b>FVG M15:</b> {html.escape(fvg_m15_txt)}\n"
+        f"  • <b>FVG H1:</b> {html.escape(fvg_h1_txt)}\n\n"
         f"🎯 <b>План гибрида сейчас:</b>\n"
         f"{html.escape(analysis.watch_hint_ru)}"
     )

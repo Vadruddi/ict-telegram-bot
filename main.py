@@ -70,7 +70,7 @@ def _start_health_server(svc: ICTBotService, port: int) -> Optional[http.server.
             body = json.dumps(
                 {
                     "status": "ok",
-                    "engine": "ICT Smart Money + SMT (XAG/ETH)",
+                    "engine": "Hybrid Glenn Neely + ICT (SMT + FVG)",
                     "bot_running": svc.is_running,
                     "bot_username": svc.bot_username,
                     "uptime_sec": int(time.time() - started),
@@ -134,7 +134,7 @@ def run_headless() -> None:
 
 
 def run_self_test() -> None:
-    print("=== САМОПРОВЕРКА ГИБРИДА (НИЛИ + ICT SMT/СВИПЫ/FVG) ===", flush=True)
+    print("=== САМОПРОВЕРКА ГИБРИДА v2.1 (НИЛИ + SMT + FVG) ===", flush=True)
     svc = ICTBotService()
     for asset in ("XAUUSD", "BTCUSDT"):
         a = svc.run_single_asset_analysis(asset)
@@ -143,7 +143,7 @@ def run_self_test() -> None:
         print(f"\n[{asset}] {a.data.display_name} = {a.data.last_price} | SMT {a.data.smt_display_name} = {a.data.smt_last_price}")
         print(f"  Top-Down Нили: {a.neely_top_down_label} | H1 River: {a.nrt_h1.river.environment_ru} ({a.nrt_h1.river.position_in_river_pct}%)")
         print(f"  MOAT: {a.moat.state_ru}")
-        print(f"  SMT: {a.smt.details_ru} | Свипы: {len(a.sweeps)} | FVG M15: {len(a.fvgs_m15)}")
+        print(f"  SMT: {a.smt.details_ru} | FVG M15: {len(a.fvgs_m15)} | FVG H1: {len(a.fvgs_h1)}")
         print(f"  Сигнал сейчас: {a.signal.model_name_ru if a.signal else a.watch_hint_ru}")
         print(f"  PNG графики: {p_h1.name} ({p_h1.stat().st_size} б), {p_m15.name} ({p_m15.stat().st_size} б)")
         _ = format_full_digest_html(a)

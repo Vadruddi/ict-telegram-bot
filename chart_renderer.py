@@ -93,7 +93,7 @@ def render_ict_chart(
         info_line = info_line[:91] + "…"
     draw.text((24, 78), info_line, font=f_sub_b, fill=bias_col)
 
-    # Правая плашка SMT + Свипы
+    # Правая плашка SMT + FVG
     smt_col = (46, 213, 115) if analysis.smt.direction == 1 else (
         (255, 92, 92) if analysis.smt.direction == -1 else (120, 146, 185)
     )
@@ -102,9 +102,10 @@ def render_ict_chart(
     if len(smt_clean) > 30:
         smt_clean = smt_clean[:29] + "…"
     draw.text((W - 350, 26), f"SMT: {smt_clean}", font=f_sub_b, fill=smt_col)
-    sw_txt = ", ".join(f"{sw.timeframe} {'▲' if sw.direction == 1 else '▼'}" for sw in analysis.sweeps) if analysis.sweeps else "нет активных"
-    draw.text((W - 350, 54), f"Свипы ликвидности: {sw_txt}", font=f_small, fill=(214, 224, 242))
-    draw.text((W - 350, 76), f"Активных FVG ({focus_tf}): {len(fvgs)}", font=f_small, fill=(162, 176, 202))
+    bull_fvg_n = sum(1 for z in fvgs if z.direction == 1)
+    bear_fvg_n = sum(1 for z in fvgs if z.direction == -1)
+    draw.text((W - 350, 54), f"FVG ({focus_tf}): Бычьих {bull_fvg_n} | Медвежьих {bear_fvg_n}", font=f_small, fill=(214, 224, 242))
+    draw.text((W - 350, 76), "Фильтр: Щит SMT + Щит от встречн. FVG", font=f_small, fill=(162, 176, 202))
 
     # 2. ОБЛАСТЬ ГРАФИКА
     left_x, top_y = 32, 138
@@ -209,7 +210,7 @@ def render_ict_chart(
 
     draw.text(
         (left_x, bot_y + 18),
-        "Свечной график + зоны имбалансов FVG (Зелёный = бычий FVG, Красный = медвежий FVG)  |  Ядро Гленна Нили + ICT (SMT / Свипы / FVG)",
+        "Свечной график + зоны имбалансов FVG (Зелёный = бычий FVG, Красный = медвежий FVG)  |  Ядро Гленна Нили + ICT (SMT / FVG)",
         font=f_small,
         fill=(146, 162, 192),
     )

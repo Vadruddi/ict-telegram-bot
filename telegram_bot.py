@@ -1,0 +1,591 @@
+# -*- coding: utf-8 -*-
+"""
+Telegram-бот и 24/7 фоновый сканер по системе ICT (Золото XAUUSD + Биткоин BTC-USDT,
+с котировками Серебра XAGUSD и Эфира ETH-USDT для SMT Divergence).
+"""
+
+from __future__ import annotations
+
+import datetime
+import html
+import json
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import requests
+
+from chart_renderer import render_ict_chart
+from config import load_settings, register_chat_id, save_settings, update_setting
+from data_feed import fetch_btc_with_eth_smt, fetch_gold_with_silver_smt
+from ict_engine import FullICTAnalysis, analyze_ict_full
+from profit_protection import (
+    add_price_alert,
+    can_open_new_signal,
+    clear_signal_history,
+    close_active_trade_manually,
+    delete_price_alert,
+    evaluate_price_alerts,
+    evaluate_trade_management,
+    format_full_digest_html,
+    format_signal_message_html,
+    format_statistics_html,
+    get_active_trades,
+    get_price_alerts,
+    init_db,
+    register_new_signal,
+)
+
+
+MAIN_REPLY_KEYBOARD = {
+    "keyboard": [
+        [{"text": "🥇 Золото (XAUUSD)"}, {"text": "₿ Биткоин (BTC)"}],
+        [{"text": "📊 Статистика"}, {"text": "🔔 Алерты"}],
+        [{"text": "📌 Активные сделки"}, {"text": "⚙️ Настройки"}],
+        [{"text": "❓ Памятка ICT"}],
+    ],
+    "resize_keyboard": True,
+    "is_persistent": True,
+}
+
+
+def _trader_now(cfg: Optional[Dict[str, Any]] = None) -> datetime.datetime:
+    c = cfg if cfg is not None else load_settings()
+    tz_h = int(c.get("timezone_offset_hours", 3))
+    return datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=tz_h)))
+
+
+def is_within_active_hours(cfg: Dict[str, Any]) -> bool:
+    if not cfg.get("quiet_mode_enabled", True):
+        return True
+    now_h = _trader_now(cfg).hour
+    s_h = int(cfg.get("active_hour_start", 8))
+    e_h = int(cfg.get("active_hour_end", 23))
+    return (s_h <= now_h < e_h) if s_h <= e_h else (now_h >= s_h or now_h < e_h)
+
+
+class ICTBotService:
+    def __init__(self, log_callback: Optional[Callable[[str], None]] = None) -> None:
+        self.log_cb = log_callback
+        self._stop_event = threading.Event()
+        self._poll_thread: Optional[threading.Thread] = None
+        self._scan_thread: Optional[threading.Thread] = None
+        self._http = requests.Session()
+        self._update_offset = 0
+        self.bot_username: str = ""
+        self.latest_analysis: Dict[str, FullICTAnalysis] = {}
+        self._pending_alert_asset: Dict[int, str] = {}
+        self._scan_lock = threading.Lock()
+        init_db()
+
+    def log(self, msg: str) -> None:
+        line = f"[{_trader_now().strftime('%H:%M:%S')}] {msg}"
+        if self.log_cb:
+            try:
+                self.log_cb(line)
+            except Exception:
+                pass
+        else:
+            print(line, flush=True)
+
+    @property
+    def is_running(self) -> bool:
+        return self._poll_thread is not None and self._poll_thread.is_alive()
+
+    def _api_url(self, token: str, method: str) -> str:
+        return f"https://api.telegram.org/bot{token.strip()}/{method}"
+
+    def verify_token(self, token: str) -> Dict[str, Any]:
+        r = self._http.get(self._api_url(token, "getMe"), timeout=10)
+        data = r.json()
+        if not data.get("ok"):
+            raise ValueError(data.get("description", "Неверный токен Telegram-бота"))
+        return data["result"]
+
+    def send_text(self, chat_id: int, text_html: str, reply_markup: Optional[Dict[str, Any]] = None) -> None:
+        token = load_settings().get("telegram_token", "").strip()
+        if not token:
+            return
+        payload: Dict[str, Any] = {
+            "chat_id": chat_id,
+            "text": text_html,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
+        if reply_markup is not None:
+            payload["reply_markup"] = json.dumps(reply_markup, ensure_ascii=False)
+        try:
+            r = self._http.post(self._api_url(token, "sendMessage"), data=payload, timeout=15)
+            resp = r.json()
+            if not resp.get("ok"):
+                self.log(f"Telegram sendMessage отклонён: {resp.get('description', r.status_code)}")
+        except Exception as e:
+            self.log(f"Ошибка sendMessage: {e}")
+
+    def send_photo(self, chat_id: int, photo_path: Path, caption_html: str = "", reply_markup: Optional[Dict[str, Any]] = None) -> None:
+        token = load_settings().get("telegram_token", "").strip()
+        if not token:
+            return
+        short_cap = caption_html if len(caption_html) <= 980 else ""
+        data: Dict[str, Any] = {"chat_id": chat_id, "parse_mode": "HTML"}
+        if short_cap:
+            data["caption"] = short_cap
+        if reply_markup is not None and short_cap:
+            data["reply_markup"] = json.dumps(reply_markup, ensure_ascii=False)
+        try:
+            with open(photo_path, "rb") as f:
+                r = self._http.post(
+                    self._api_url(token, "sendPhoto"),
+                    data=data,
+                    files={"photo": (photo_path.name, f, "image/png")},
+                    timeout=25,
+                )
+            resp = r.json()
+            if not resp.get("ok"):
+                self.log(f"Telegram sendPhoto отклонён: {resp.get('description', r.status_code)}")
+            if not short_cap and caption_html:
+                self.send_text(chat_id, caption_html, reply_markup=reply_markup)
+        except Exception as e:
+            self.log(f"Ошибка sendPhoto: {e}")
+
+    def broadcast_text(self, text_html: str) -> None:
+        for cid in load_settings().get("chat_ids", []):
+            self.send_text(int(cid), text_html, reply_markup=MAIN_REPLY_KEYBOARD)
+
+    def broadcast_photo_and_text(self, photo_path: Path, text_html: str) -> None:
+        for cid in load_settings().get("chat_ids", []):
+            self.send_photo(int(cid), photo_path, caption_html=text_html, reply_markup=MAIN_REPLY_KEYBOARD)
+
+    def start(self) -> None:
+        if self.is_running:
+            return
+        cfg = load_settings()
+        token = cfg.get("telegram_token", "").strip()
+        if not token:
+            raise ValueError("Не задан TELEGRAM_BOT_TOKEN!")
+        me = self.verify_token(token)
+        try:
+            self._http.post(self._api_url(token, "deleteWebhook"), timeout=8)
+        except Exception:
+            pass
+        self.bot_username = me.get("username", "")
+        self._stop_event.clear()
+        self._poll_thread = threading.Thread(target=self._poll_loop, name="ICTPoll", daemon=True)
+        self._scan_thread = threading.Thread(target=self._scan_loop, name="ICTScan", daemon=True)
+        self._poll_thread.start()
+        self._scan_thread.start()
+        self.log(f"ICT-бот @{self.bot_username} запущен! Сканируем Золото (+SMT Серебро) и BTC (+SMT ETH).")
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        self.log("Остановка ICT-бота...")
+
+    def run_single_asset_analysis(self, asset: str) -> FullICTAnalysis:
+        data = fetch_gold_with_silver_smt() if asset == "XAUUSD" else fetch_btc_with_eth_smt()
+        analysis = analyze_ict_full(data)
+        self.latest_analysis[asset] = analysis
+        return analysis
+
+    def scan_once(self) -> None:
+        with self._scan_lock:
+            cfg = load_settings()
+            has_subs = bool(cfg.get("chat_ids"))
+            allow_new = is_within_active_hours(cfg)
+
+            for asset in ("XAUUSD", "BTCUSDT"):
+                if self._stop_event.is_set():
+                    break
+                try:
+                    analysis = self.run_single_asset_analysis(asset)
+                except Exception as e:
+                    self.log(f"Ошибка загрузки {asset}: {e}")
+                    continue
+
+                # 1. Ведение открытых сделок 24/7
+                for ev in evaluate_trade_management(analysis):
+                    self.log(f"[Trade {asset}] {ev.event_type}")
+                    if has_subs:
+                        self.broadcast_text(ev.message_html)
+
+                # 2. Одноразовые ценовые алерты 24/7
+                for t_cid, al_html in evaluate_price_alerts(analysis):
+                    self.log(f"[Alert {asset}] Сработал для {t_cid}")
+                    self.send_text(t_cid, al_html, reply_markup=MAIN_REPLY_KEYBOARD)
+
+                # 3. Новые сигналы ICT (только по Золоту и Биткоину!)
+                sig = analysis.signal
+                if sig is not None and can_open_new_signal(sig):
+                    if allow_new:
+                        register_new_signal(sig)
+                        cp = render_ict_chart(analysis, focus_tf="M15", override_signal=sig)
+                        msg_html = format_signal_message_html(sig, analysis)
+                        self.log(f"ICT СИГНАЛ {sig.asset} {sig.direction_str} @ {sig.entry_price} | SL {sig.stop_loss} | TP3 {sig.tp3}")
+                        if has_subs:
+                            self.broadcast_photo_and_text(cp, msg_html)
+                    else:
+                        self.log(f"Ночной тихий режим: пропущен новый ICT-вход по {sig.asset}.")
+
+    def _scan_loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                self.scan_once()
+            except Exception as e:
+                self.log(f"Сбой цикла сканирования: {e}")
+            wait_sec = max(20, int(load_settings().get("scan_interval_sec", 60)))
+            for _ in range(wait_sec):
+                if self._stop_event.is_set():
+                    break
+                time.sleep(1)
+
+    def _build_settings_markup(self) -> Tuple[str, Dict[str, Any]]:
+        cfg = load_settings()
+        tz_off = int(cfg.get("timezone_offset_hours", 3))
+        q_txt = (
+            f"Дневной ({cfg['active_hour_start']:02d}:00–{cfg['active_hour_end']:02d}:00 UTC{tz_off:+d}, сделки/алерты 24/7)"
+            if cfg.get("quiet_mode_enabled", True)
+            else "Круглосуточно 24/7"
+        )
+        sens = "Строгий (A+ Killzone/SMT/Unicorn)" if cfg.get("signal_sensitivity") == "strict" else "Стандарт ICT"
+        txt = (
+            f"⚙️ <b>НАСТРОЙКИ ICT-БОТА</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"🥇 <b>Депозит Золото (MT5):</b> <code>${cfg['gold_deposit_usd']:,.0f}</code>\n"
+            f"₿ <b>Депозит Биткоин (BingX):</b> <code>${cfg['btc_deposit_usd']:,.0f}</code>\n"
+            f"🛡 <b>Риск на сделку:</b> <code>{cfg['risk_percent']}%</code>\n"
+            f"🕒 <b>Режим сигналов:</b> {q_txt}\n"
+            f"🎚 <b>Фильтр:</b> {sens}\n"
+            f"🔧 <b>Поправка XAUUSD:</b> <code>{float(cfg.get('gold_broker_offset_usd', 0.0)):+.2f}$</code>\n\n"
+            f"<i>Команды:</i> <code>/gold 2000</code> | <code>/btc 2000</code> | <code>/offset +1.0</code>"
+        )
+        kb = {
+            "inline_keyboard": [
+                [
+                    {"text": "Риск 0.5%", "callback_data": "risk:0.5"},
+                    {"text": "Риск 1.0%", "callback_data": "risk:1.0"},
+                    {"text": "Риск 1.5%", "callback_data": "risk:1.5"},
+                    {"text": "Риск 2.0%", "callback_data": "risk:2.0"},
+                ],
+                [
+                    {"text": "Деп $500", "callback_data": "dep:500"},
+                    {"text": "Деп $1,000", "callback_data": "dep:1000"},
+                    {"text": "Деп $3,000", "callback_data": "dep:3000"},
+                    {"text": "Деп $10,000", "callback_data": "dep:10000"},
+                ],
+                [
+                    {"text": "☀️ 08:00–23:00", "callback_data": "hours:8_23"},
+                    {"text": "🌍 10:00–22:00", "callback_data": "hours:10_22"},
+                    {"text": "🌙 24/7 Всегда", "callback_data": "hours:24_7"},
+                ],
+                [
+                    {"text": "⚖️ Стандарт ICT", "callback_data": "sens:normal"},
+                    {"text": "💎 Строгий A+", "callback_data": "sens:strict"},
+                ],
+            ]
+        }
+        return txt, kb
+
+    def _build_alerts_markup(self, chat_id: int) -> Tuple[str, Dict[str, Any]]:
+        alerts = get_price_alerts(chat_id=chat_id)
+        lines = [
+            "🔔 <b>ЦЕНОВЫЕ АЛЕРТЫ (одноразовые)</b>\n"
+            "Выберите актив ниже и введите цену — уведомлю 1 раз и автоматически удалю алерт.\n"
+        ]
+        rows: List[List[Dict[str, str]]] = [[
+            {"text": "🥇 Золото (XAUUSD)", "callback_data": "alert_new:XAUUSD"},
+            {"text": "₿ Биткоин (BTC)", "callback_data": "alert_new:BTCUSDT"},
+        ]]
+        if alerts:
+            lines.append("<b>Активные алерты:</b>")
+            for al in alerts:
+                p_str = f"{al.target_price:,.2f}" if al.asset == "XAUUSD" else f"{al.target_price:,.1f}"
+                arrow = "📈 ≥" if al.condition == "ABOVE" else "📉 ≤"
+                lines.append(f"  • {html.escape(al.display_name)}: {arrow} <code>{p_str}</code>")
+                rows.append([{"text": f"✖ Удалить {al.asset} {p_str}", "callback_data": f"alert_del:{al.alert_id}"}])
+        else:
+            lines.append("<i>Активных алертов пока нет.</i>")
+        return "\n".join(lines), {"inline_keyboard": rows}
+
+    def _handle_message(self, msg: Dict[str, Any]) -> None:
+        chat_id = int(msg.get("chat", {}).get("id", 0))
+        if not chat_id:
+            return
+        text = (msg.get("text") or "").strip()
+        cfg = load_settings()
+        owner_id = cfg.get("owner_chat_id")
+        if owner_id is not None and int(owner_id) != chat_id and chat_id not in [int(x) for x in cfg.get("chat_ids", [])]:
+            self.send_text(chat_id, "🔒 Это персональный ICT торговый бот владельца.")
+            return
+        register_chat_id(chat_id)
+
+        if text.startswith("/start"):
+            welcome = (
+                "👋 <b>Добро пожаловать в сигнальный бот ICT (Smart Money Concepts)!</b>\n\n"
+                "Бот анализирует <b>Золото (XAUUSD)</b> и <b>Биткоин (BTC-USDT)</b> по системе Майкла Хаддлстона (ICT):\n"
+                "• ⚡ <b>SMT Divergence</b> в реальном времени (<b>Золото vs Серебро XAGUSD</b> и <b>BTC vs Эфир ETH-USDT</b>)\n"
+                "• 📐 <b>IPDA, Premium/Discount, FVG, IFVG, Order Blocks, Breaker, Unicorn, OTE</b>\n"
+                "• 🕒 <b>Killzones (London / NY), Silver Bullet, Macros, Midnight Open (AMD)</b>\n"
+                "• 🛡 Полное ведение сделок 24/7 (TP1/БУ → TP2 → TP3 / Стоп) + одноразовые <b>🔔 Алерты</b>.\n\n"
+                "👇 <b>Выберите действие кнопками внизу:</b>"
+            )
+            self.send_text(chat_id, welcome, reply_markup=MAIN_REPLY_KEYBOARD)
+            return
+
+        if text.startswith("/gold "):
+            try:
+                val = max(50.0, float(text.split()[1].replace(",", ".")))
+                update_setting("gold_deposit_usd", val)
+                self.send_text(chat_id, f"✅ Депозит Золота обновлён: <b>${val:,.0f}</b>", MAIN_REPLY_KEYBOARD)
+            except Exception:
+                self.send_text(chat_id, "Пример: <code>/gold 2000</code>", MAIN_REPLY_KEYBOARD)
+            return
+
+        if text.startswith("/btc "):
+            try:
+                val = max(50.0, float(text.split()[1].replace(",", ".")))
+                update_setting("btc_deposit_usd", val)
+                self.send_text(chat_id, f"✅ Депозит Биткоина обновлён: <b>${val:,.0f}</b>", MAIN_REPLY_KEYBOARD)
+            except Exception:
+                self.send_text(chat_id, "Пример: <code>/btc 2000</code>", MAIN_REPLY_KEYBOARD)
+            return
+
+        if text.startswith("/offset "):
+            try:
+                val = float(text.split()[1].replace(",", "."))
+                update_setting("gold_broker_offset_usd", val)
+                self.send_text(chat_id, f"✅ Поправка XAUUSD: <b>{val:+.2f}$</b>", MAIN_REPLY_KEYBOARD)
+            except Exception:
+                self.send_text(chat_id, "Пример: <code>/offset +0.80</code>", MAIN_REPLY_KEYBOARD)
+            return
+
+        if "Алерты" in text or text.lower() == "/alert":
+            self._pending_alert_asset.pop(chat_id, None)
+            t, kb = self._build_alerts_markup(chat_id)
+            self.send_text(chat_id, t, reply_markup=kb)
+            return
+
+        if chat_id in self._pending_alert_asset:
+            menu_words = ("Золото", "Биткоин", "Статистика", "Искать сигнал", "Активные сделки", "Настройки", "Памятка", "/")
+            if not any(w in text for w in menu_words):
+                try:
+                    target_p = float(text.replace(" ", "").replace(",", "."))
+                    if target_p <= 0:
+                        raise ValueError
+                except Exception:
+                    self.send_text(chat_id, "⚠️ Введите цену числом (например: <code>46000</code> или <code>3700.5</code>).", MAIN_REPLY_KEYBOARD)
+                    return
+                asset = self._pending_alert_asset.pop(chat_id)
+                cur_a = self.latest_analysis.get(asset)
+                if cur_a is None:
+                    try:
+                        cur_a = self.run_single_asset_analysis(asset)
+                    except Exception:
+                        cur_a = None
+                cur_p = cur_a.data.last_price if cur_a else target_p
+                disp = "🥇 Золото (XAUUSD)" if asset == "XAUUSD" else "₿ Биткоин (BTC-USDT)"
+                rec = add_price_alert(chat_id, asset, disp, target_p, cur_p)
+                p_str = f"{rec.target_price:,.2f}" if asset == "XAUUSD" else f"{rec.target_price:,.1f}"
+                c_str = f"{cur_p:,.2f}" if asset == "XAUUSD" else f"{cur_p:,.1f}"
+                cond = "📈 при росте" if rec.condition == "ABOVE" else "📉 при падении"
+                self.send_text(
+                    chat_id,
+                    f"✅ <b>Алерт установлен!</b>\n• {disp}: <code>{p_str}</code> ({cond})\n• Текущая: <code>{c_str}</code>\n<i>Сработает 1 раз и удалится автоматически.</i>",
+                    MAIN_REPLY_KEYBOARD,
+                )
+                return
+            self._pending_alert_asset.pop(chat_id, None)
+
+        if "Золото" in text:
+            self.send_text(chat_id, "⏳ Анализирую Золото (XAUUSD) + SMT с Серебром (XAGUSD)...")
+            try:
+                a = self.run_single_asset_analysis("XAUUSD")
+                cp = render_ict_chart(a, focus_tf="M15" if a.signal else "H1")
+                self.send_photo(chat_id, cp, caption_html=format_full_digest_html(a), reply_markup=MAIN_REPLY_KEYBOARD)
+                if a.signal:
+                    self.send_text(chat_id, format_signal_message_html(a.signal, a), reply_markup=MAIN_REPLY_KEYBOARD)
+            except Exception as e:
+                self.send_text(chat_id, f"⚠️ Ошибка: {html.escape(str(e))}", MAIN_REPLY_KEYBOARD)
+            return
+
+        if "Биткоин" in text:
+            self.send_text(chat_id, "⏳ Анализирую Биткоин (BTC) + SMT с Эфиром (ETH)...")
+            try:
+                a = self.run_single_asset_analysis("BTCUSDT")
+                cp = render_ict_chart(a, focus_tf="M15" if a.signal else "H1")
+                self.send_photo(chat_id, cp, caption_html=format_full_digest_html(a), reply_markup=MAIN_REPLY_KEYBOARD)
+                if a.signal:
+                    self.send_text(chat_id, format_signal_message_html(a.signal, a), reply_markup=MAIN_REPLY_KEYBOARD)
+            except Exception as e:
+                self.send_text(chat_id, f"⚠️ Ошибка: {html.escape(str(e))}", MAIN_REPLY_KEYBOARD)
+            return
+
+        if "Статистика" in text or text.lower() == "/stats":
+            tz_off = int(load_settings().get("timezone_offset_hours", 3))
+            stats_html = format_statistics_html(tz_offset_hours=tz_off)
+            kb = {"inline_keyboard": [[{"text": "🗑 Сбросить статистику", "callback_data": "stats:reset"}]]}
+            self.send_text(chat_id, stats_html, reply_markup=kb)
+            return
+
+        if "Искать сигнал" in text:
+            self.send_text(chat_id, "🔍 Проверяю Золото (+SMT XAG) и Биткоин (+SMT ETH) по моделям ICT...")
+            found = False
+            for asset in ("XAUUSD", "BTCUSDT"):
+                try:
+                    a = self.run_single_asset_analysis(asset)
+                    if a.signal:
+                        found = True
+                        if can_open_new_signal(a.signal):
+                            register_new_signal(a.signal)
+                        cp = render_ict_chart(a, focus_tf="M15", override_signal=a.signal)
+                        self.send_photo(chat_id, cp, caption_html=format_signal_message_html(a.signal, a), reply_markup=MAIN_REPLY_KEYBOARD)
+                except Exception as e:
+                    self.log(f"Ошибка ручного поиска {asset}: {e}")
+            if not found:
+                g = self.latest_analysis.get("XAUUSD")
+                b = self.latest_analysis.get("BTCUSDT")
+                self.send_text(
+                    chat_id,
+                    "🛡 <b>Прямо сейчас готового сетапа ICT нет.</b>\n\n"
+                    f"🥇 <b>Золото:</b> {html.escape(g.watch_hint_ru if g else '—')}\n\n"
+                    f"₿ <b>Биткоин:</b> {html.escape(b.watch_hint_ru if b else '—')}",
+                    MAIN_REPLY_KEYBOARD,
+                )
+            return
+
+        if "Активные сделки" in text:
+            trades = get_active_trades()
+            if not trades:
+                self.send_text(chat_id, "📌 Активных сделок сейчас нет. Бот сканирует рынки каждую минуту.", MAIN_REPLY_KEYBOARD)
+                return
+            lines = ["📌 <b>АКТИВНЫЕ СДЕЛКИ ICT:</b>\n"]
+            btns = []
+            for tr in trades:
+                cur_a = self.latest_analysis.get(tr.asset)
+                cur_p = cur_a.data.last_price if cur_a else tr.entry_price
+                cur_r = ((cur_p - tr.entry_price) * tr.direction) / max(abs(tr.entry_price - tr.initial_stop), 1e-8)
+                lines.append(
+                    f"• <b>{html.escape(tr.display_name)}</b> — <b>{'LONG' if tr.direction == 1 else 'SHORT'}</b>\n"
+                    f"  Вход: <code>{tr.entry_price}</code> | Сейчас: <code>{cur_p}</code> (<b>{cur_r:+.2f}R</b>)\n"
+                    f"  Стоп: <code>{tr.current_stop}</code> | TP: <code>{tr.tp1}</code> / <code>{tr.tp2}</code> / <code>{tr.tp3}</code>\n"
+                )
+                btns.append([{"text": f"✖ Снять {tr.asset}", "callback_data": f"close:{tr.asset}"}])
+            self.send_text(chat_id, "\n".join(lines), reply_markup={"inline_keyboard": btns})
+            return
+
+        if "Настройки" in text:
+            t, kb = self._build_settings_markup()
+            self.send_text(chat_id, t, reply_markup=kb)
+            return
+
+        if "Памятка ICT" in text:
+            guide = (
+                "📘 <b>КАК РАБОТАЕТ ICT-БОТ (SMART MONEY CONCEPTS):</b>\n\n"
+                "1️⃣ <b>Top-Down Bias (D1/H4):</b> бот определяет Dealing Range (Premium > 50% для продаж, Discount < 50% для покупок) и главный магнит ликвидности (DOL / ERL).\n"
+                "2️⃣ <b>SMT Divergence:</b> сверяет <b>Золото с Серебром</b> и <b>BTC с Эфиром</b> на H1 и M15 — раскорреляция подтверждает манипуляцию умных денег.\n"
+                "3️⃣ <b>Модели входа M15:</b> ICT 2022 Model (Sweep → MSS + Displacement → FVG), Unicorn (Breaker + FVG), Silver Bullet (03–04 / 10–11 / 14–15 NY) и SMT + PD Array.\n"
+                "4️⃣ <b>Ведение третями:</b> на TP1 закрываем 1/3 и сразу ставим стоп в БУ; на TP2 закрываем 1/3 и переносим стоп на TP1; финальную 1/3 тянем к TP3 (DOL ≥ 3:1)."
+            )
+            self.send_text(chat_id, guide, reply_markup=MAIN_REPLY_KEYBOARD)
+            return
+
+        self.send_text(chat_id, "Выберите действие кнопками меню внизу 👇", reply_markup=MAIN_REPLY_KEYBOARD)
+
+    def _handle_callback(self, cb: Dict[str, Any]) -> None:
+        token = load_settings().get("telegram_token", "").strip()
+        cb_id = cb.get("id")
+        data = cb.get("data", "")
+        chat_id = int(cb.get("message", {}).get("chat", {}).get("id", 0))
+        ack = "Готово!"
+
+        if data.startswith("risk:"):
+            v = float(data.split(":")[1])
+            update_setting("risk_percent", v)
+            ack = f"Риск: {v}%"
+        elif data.startswith("dep:"):
+            v = float(data.split(":")[1])
+            cfg = load_settings()
+            cfg["gold_deposit_usd"] = v
+            cfg["btc_deposit_usd"] = v
+            save_settings(cfg)
+            ack = f"Депозиты: ${v:,.0f}"
+        elif data.startswith("hours:"):
+            m = data.split(":")[1]
+            cfg = load_settings()
+            if m == "24_7":
+                cfg["quiet_mode_enabled"] = False
+                ack = "Режим 24/7"
+            elif m == "10_22":
+                cfg["quiet_mode_enabled"] = True
+                cfg["active_hour_start"], cfg["active_hour_end"] = 10, 22
+                ack = "10:00–22:00"
+            else:
+                cfg["quiet_mode_enabled"] = True
+                cfg["active_hour_start"], cfg["active_hour_end"] = 8, 23
+                ack = "08:00–23:00"
+            save_settings(cfg)
+        elif data.startswith("sens:"):
+            update_setting("signal_sensitivity", data.split(":")[1])
+            ack = "Фильтр обновлён"
+        elif data.startswith("close:"):
+            asset = data.split(":")[1]
+            close_active_trade_manually(asset)
+            ack = f"{asset} снят"
+            if chat_id:
+                self.send_text(chat_id, f"✅ Сделка по <b>{asset}</b> снята с отслеживания.", MAIN_REPLY_KEYBOARD)
+        elif data.startswith("alert_new:"):
+            asset = data.split(":")[1]
+            if chat_id:
+                self._pending_alert_asset[chat_id] = asset
+                cur_a = self.latest_analysis.get(asset)
+                cur_p = cur_a.data.last_price if cur_a else None
+                disp = "🥇 Золото (XAUUSD)" if asset == "XAUUSD" else "₿ Биткоин (BTC-USDT)"
+                ex = "3700 или 3650.5" if asset == "XAUUSD" else "46000 или 44200"
+                c_line = f"\n• Текущая цена: <code>{cur_p}</code>" if cur_p else ""
+                ack = f"Введите цену для {asset}"
+                self.send_text(chat_id, f"🔔 <b>Новый алерт — {disp}</b>{c_line}\n\nОтправьте цену числом (например: <code>{ex}</code>):", MAIN_REPLY_KEYBOARD)
+        elif data.startswith("alert_del:"):
+            delete_price_alert(int(data.split(":")[1]))
+            ack = "Удалён"
+            if chat_id:
+                t, kb = self._build_alerts_markup(chat_id)
+                self.send_text(chat_id, f"🗑 <b>Алерт удалён.</b>\n\n{t}", reply_markup=kb)
+        elif data == "stats:reset":
+            clear_signal_history()
+            ack = "Статистика очищена"
+            if chat_id:
+                self.send_text(chat_id, "🗑 <b>Статистика ICT-бота сброшена.</b> Отсчёт начат заново.", MAIN_REPLY_KEYBOARD)
+
+        if token and cb_id:
+            try:
+                self._http.post(self._api_url(token, "answerCallbackQuery"), data={"callback_query_id": cb_id, "text": ack}, timeout=8)
+            except Exception:
+                pass
+
+        if chat_id and not data.startswith(("close:", "alert_new:", "alert_del:", "stats:")):
+            t, kb = self._build_settings_markup()
+            self.send_text(chat_id, f"✅ <b>{html.escape(ack)}</b>\n\n{t}", reply_markup=kb)
+
+    def _poll_loop(self) -> None:
+        while not self._stop_event.is_set():
+            token = load_settings().get("telegram_token", "").strip()
+            if not token:
+                time.sleep(2)
+                continue
+            try:
+                r = self._http.get(self._api_url(token, "getUpdates"), params={"offset": self._update_offset, "timeout": 20}, timeout=26)
+                payload = r.json()
+                if not payload.get("ok"):
+                    if payload.get("error_code") == 409:
+                        self.log("ВНИМАНИЕ (409): запущена вторая копия бота!")
+                        time.sleep(8)
+                    else:
+                        time.sleep(3)
+                    continue
+                for upd in payload.get("result", []):
+                    self._update_offset = max(self._update_offset, int(upd["update_id"]) + 1)
+                    if "message" in upd:
+                        threading.Thread(target=self._handle_message, args=(upd["message"],), daemon=True).start()
+                    elif "callback_query" in upd:
+                        threading.Thread(target=self._handle_callback, args=(upd["callback_query"],), daemon=True).start()
+            except Exception:
+                time.sleep(3)

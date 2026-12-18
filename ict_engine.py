@@ -377,7 +377,11 @@ def detect_sweeps(bars: List[Bar], tf: str, lookback: int = 24, recent_n: int = 
 
 
 def detect_fvgs(bars: List[Bar], tf: str) -> List[FVGZone]:
-    """Находит свежие несломанные 3-свечные имбалансы FVG (BISI / SIBI)."""
+    """
+    Находит ТОЛЬКО свежие, НЕоттестированные и НЕперекрытые 3-свечные имбалансы FVG (BISI / SIBI):
+    - Если любая последующая закрытая свеча оттестировала зону хотя бы до середины 50% (CE)
+      ИЛИ текущая свеча прошила зону тенью насквозь — такой FVG считается отработанным и удаляется!
+    """
     if len(bars) < 20:
         return []
     win = bars[-42:]
@@ -386,12 +390,22 @@ def detect_fvgs(bars: List[Bar], tf: str) -> List[FVGZone]:
     for i in range(2, len(win)):
         b0, b1, b2 = win[i - 2], win[i - 1], win[i]
         later = win[i + 1:]
+        closed_later = later[:-1] if later else []
+        last_b = later[-1] if later else None
+
+        # Бычий FVG [b0.high .. b2.low]
         if b2.low > b0.high and (b2.low - b0.high) >= avg_rng * 0.12:
-            if not any(lb.close < b0.high for lb in later):
-                out.append(FVGZone(1, tf, b0.high, b2.low, (b0.high + b2.low) / 2.0, b1.timestamp))
+            mid = (b0.high + b2.low) / 2.0
+            mitigated = any(lb.low <= mid for lb in closed_later) or (last_b is not None and last_b.low <= b0.high)
+            if not mitigated:
+                out.append(FVGZone(1, tf, b0.high, b2.low, mid, b1.timestamp))
+
+        # Медвежий FVG [b2.high .. b0.low]
         if b2.high < b0.low and (b0.low - b2.high) >= avg_rng * 0.12:
-            if not any(lb.close > b0.low for lb in later):
-                out.append(FVGZone(-1, tf, b2.high, b0.low, (b2.high + b0.low) / 2.0, b1.timestamp))
+            mid = (b2.high + b0.low) / 2.0
+            mitigated = any(lb.high >= mid for lb in closed_later) or (last_b is not None and last_b.high >= b0.low)
+            if not mitigated:
+                out.append(FVGZone(-1, tf, b2.high, b0.low, mid, b1.timestamp))
     return out[-6:]
 
 

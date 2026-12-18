@@ -79,7 +79,7 @@ def render_ict_chart(
     bias_col = (46, 213, 115) if analysis.neely_top_down_dir == 1 else (
         (255, 92, 92) if analysis.neely_top_down_dir == -1 else (245, 195, 68)
     )
-    draw.text((24, 15), f"{analysis.data.display_name}  •  Гибрид Нили + ICT ({focus_tf})", font=f_title, fill=(242, 246, 252))
+    draw.text((24, 15), f"{analysis.data.display_name}  •  Гибридный анализ ({focus_tf})", font=f_title, fill=(242, 246, 252))
     draw.text(
         (24, 48),
         f"Цена: {_fmt_p(asset, cur_p)}   |   SMT пара: {analysis.data.smt_display_name} ({analysis.data.smt_last_price})   |   MOAT: {analysis.moat.oscillator:.0f}/100",
@@ -88,7 +88,7 @@ def render_ict_chart(
     )
     rv = analysis.nrt_h1.river
     td_clean = analysis.neely_top_down_label.replace("🟢 ", "").replace("🔴 ", "").replace("🟡 ", "")
-    info_line = f"Нили Top-Down: {td_clean}  |  H1: {rv.environment_ru} ({rv.position_in_river_pct:.0f}% русла)"
+    info_line = f"Top-Down Вектор: {td_clean}  |  H1: {rv.environment_ru} ({rv.position_in_river_pct:.0f}% русла)"
     if len(info_line) > 92:
         info_line = info_line[:91] + "…"
     draw.text((24, 78), info_line, font=f_sub_b, fill=bias_col)
@@ -210,7 +210,7 @@ def render_ict_chart(
 
     draw.text(
         (left_x, bot_y + 18),
-        "Свечной график + зоны имбалансов FVG (Зелёный = бычий FVG, Красный = медвежий FVG)  |  Ядро Гленна Нили + ICT (SMT / FVG)",
+        "Свечной график + зоны имбалансов FVG (Зелёный = бычий FVG, Красный = медвежий FVG)  |  Волновой анализ + SMT / FVG",
         font=f_small,
         fill=(146, 162, 192),
     )

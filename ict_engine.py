@@ -447,7 +447,7 @@ def _format_position_size(
     return risk_usd, f"{action_ru} {btc_qty:.4f} BTC (~${notional:.0f} на BingX)"
 
 
-def analyze_ict_full(data: ICTAssetData) -> FullICTAnalysis:
+def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None) -> FullICTAnalysis:
     cfg = load_settings()
     tick = 0.05 if data.asset == "XAUUSD" else (0.1 if data.asset == "ETHUSDT" else 1.0)
     cur_p = data.last_price
@@ -503,7 +503,7 @@ def analyze_ict_full(data: ICTAssetData) -> FullICTAnalysis:
         candidate_dir = neo_m15.type1_confirmed_dir
         setup_code = "TYPE1_M15"
         score += 48.0
-        setup_title = "Гибрид: M15 NEoWave Type 1 + FVG + SMT"
+        setup_title = "Гибрид: M15 Type 1 + FVG + SMT"
         reasons.append(neo_m15.type1_note)
 
     if candidate_dir == 0 and river_h1.environment in ("RIVER_UP", "RIVER_DOWN"):
@@ -517,35 +517,41 @@ def analyze_ict_full(data: ICTAssetData) -> FullICTAnalysis:
                 candidate_dir = r_dir
                 setup_code = "BARGAIN_HUNTERS"
                 score += 44.0
-                setup_title = "Гибрид: Neely River Bargain Hunters + SMT/FVG"
+                setup_title = "Гибрид: Поток Реки Bargain Hunters + SMT/FVG"
                 reasons.append(f"H1 «{river_h1.environment_ru}», откат в зоне {river_h1.position_in_river_pct:.0f}% русла.")
             elif 25.0 < river_h1.position_in_river_pct < 75.0 and river_m15.river_speed_pct >= 110.0:
                 candidate_dir = r_dir
                 setup_code = "RIVER_SPEED"
                 score += 42.0
-                setup_title = "Гибрид: Neely River Ускорение + SMT/FVG"
+                setup_title = "Гибрид: Поток Реки Ускорение + SMT/FVG"
                 reasons.append(f"Ускорение потока (River Speed {river_m15.river_speed_pct:.0f}%) в середине реки.")
 
-    # 4. ПРАВИЛО #1: СТРОГО НЕ ИДТИ ПРОТИВ КРУЖОЧКА НИЛИ (🟢 только LONG, 🔴 только SHORT, 🟡 можно оба)
+    # 4. ПРАВИЛО #1: СТРОГО НЕ ИДТИ ПРОТИВ TOP-DOWN ВЕКТОРА (🟢 только LONG, 🔴 только SHORT, 🟡 можно оба)
+    block_reason_ru = ""
     if candidate_dir != 0 and td_dir != 0 and candidate_dir == -td_dir:
         candidate_dir = 0
 
-    # 5. ПРАВИЛО #2 (ICT SMT-ЩИТ + ДВОЙНОЙ FVG-ФИЛЬТР):
-    #    - Встречная SMT блокирует вход!
-    #    - Встречный FVG прямо перед ценой (в пределах 1.0 ATR) блокирует вход («не бьёмся лбом в стену»)!
-    #    - Реальный попутный FVG = свежий M15 (<= 1.5 ч) ИЛИ опора на FVG (<= 0.9 ATR):
-    #        * В режиме Стандарт (normal): обязателен для M15 Type 1; для Реки H1 даёт усиление.
-    #        * В режиме Строгий A+ (strict): обязателен для ВСЕХ входов.
+    # 4б. ПРАВИЛО ПО ЭФИРУ: НЕ ДАВАТЬ СИГНАЛ ПО ETH ПРОТИВ TOP-DOWN ВЕКТОРА BTC (BTC на ETH не смотрит!)
+    if (
+        data.asset == "ETHUSDT"
+        and candidate_dir != 0
+        and btc_top_down_dir is not None
+        and btc_top_down_dir != 0
+        and candidate_dir == -btc_top_down_dir
+    ):
+        btc_lbl = "🟢 БЫЧИЙ" if btc_top_down_dir == 1 else "🔴 МЕДВЕЖИЙ"
+        block_reason_ru = f"вход по Эфиру заблокирован встречным Top-Down Вектором BTC ({btc_lbl})"
+        candidate_dir = 0
+
+    # 5. ПРАВИЛО #2 (SMT-ЩИТ + ДВОЙНОЙ FVG-ФИЛЬТР):
     ict_confirms: List[str] = []
-    block_reason_ru = ""
     strict_mode = cfg.get("signal_sensitivity") == "strict"
     now_bar_ts = (data.bars_m15[-1].timestamp + 900) if data.bars_m15 else int(time.time())
 
     if candidate_dir != 0:
-        # Доп. баллы Нили (как в первом боте)
         if td_dir == candidate_dir:
             score += 16.0
-            reasons.append(f"Согласие с Top-Down Вектором Нили: {td_lbl}.")
+            reasons.append(f"Согласие с Top-Down Вектором: {td_lbl}.")
         if neo_m15.type2_confirmed_dir == candidate_dir:
             score += 14.0
             reasons.append(neo_m15.type2_note)
@@ -555,7 +561,7 @@ def analyze_ict_full(data: ICTAssetData) -> FullICTAnalysis:
         for rep in (neo_h1, neo_m15):
             if rep.primary_pattern and rep.primary_pattern.expected_next_dir == candidate_dir:
                 score += 14.0
-                reasons.append(f"NEoWave {rep.timeframe}: «{rep.primary_pattern.name_ru}».")
+                reasons.append(f"Волновая структура {rep.timeframe}: «{rep.primary_pattern.name_ru}».")
                 break
         if candidate_dir == 1 and (moat.oscillator >= 83.0 or river_h1.position_in_river_pct >= 90.0):
             score -= 25.0
@@ -672,7 +678,7 @@ def analyze_ict_full(data: ICTAssetData) -> FullICTAnalysis:
             display_name=data.display_name,
             direction=candidate_dir,
             direction_str="LONG (ПОКУПКА)" if candidate_dir == 1 else "SHORT (ПРОДАЖА)",
-            entry_timeframe="M15 (Гибрид Нили D1/288m/H1 + Щит SMT/FVG)",
+            entry_timeframe="M15 (Гибрид D1/288m/H1 + Щит SMT/FVG)",
             created_ts=time.time(),
             entry_price=_round_p(data.asset, cur_p),
             stop_loss=stop_loss,
@@ -689,12 +695,12 @@ def analyze_ict_full(data: ICTAssetData) -> FullICTAnalysis:
             neely_badge=n_badge,
             ict_confirmations=ict_confirms,
         )
-        watch_hint = "Сформирован снайперский гибридный сигнал Нили + SMT/FVG!"
+        watch_hint = "Сформирован снайперский гибридный сигнал (+ SMT/FVG)!"
     else:
         blk = f" ({block_reason_ru})" if block_reason_ru else ""
         watch_hint = (
-            f"Top-Down Нили: {td_lbl} | H1: {river_h1.environment_ru} ({river_h1.position_in_river_pct:.0f}% русла) | "
-            f"SMT: {smt.summary_ru}{blk}. Ждём чистый вход по Нили без встречного SMT и FVG-стены."
+            f"Top-Down Вектор: {td_lbl} | H1: {river_h1.environment_ru} ({river_h1.position_in_river_pct:.0f}% русла) | "
+            f"SMT: {smt.summary_ru}{blk}. Ждём чистый вход без встречного SMT и FVG-стены."
         )
 
     return FullICTAnalysis(

@@ -73,7 +73,7 @@ def _start_health_server(svc: ICTBotService, port: int) -> Optional[http.server.
             body = json.dumps(
                 {
                     "status": "ok",
-                    "engine": "Hybrid Glenn Neely + ICT (SMT + FVG)",
+                    "engine": "Hybrid Wave + SMT + FVG",
                     "bot_running": svc.is_running,
                     "bot_username": svc.bot_username,
                     "uptime_sec": int(time.time() - started),
@@ -101,7 +101,7 @@ def _start_health_server(svc: ICTBotService, port: int) -> Optional[http.server.
     try:
         srv = http.server.ThreadingHTTPServer(("0.0.0.0", port), Handler)
         threading.Thread(target=srv.serve_forever, name="ICTHealth", daemon=True).start()
-        print(f"ICT Health-сервер запущен на порту {port} (/health)", flush=True)
+        print(f"Health-сервер запущен на порту {port} (/health)", flush=True)
         return srv
     except Exception as e:
         print(f"Не удалось запустить Health-сервер: {e}", flush=True)
@@ -124,7 +124,7 @@ def run_headless() -> None:
         signal.signal(signal.SIGINT, _on_sig)
     except Exception:
         pass
-    print("ICT-бот работает в серверном режиме 24/7...", flush=True)
+    print("Гибрид-бот работает в серверном режиме 24/7...", flush=True)
     try:
         while not stop_flag.is_set():
             time.sleep(1)
@@ -137,14 +137,14 @@ def run_headless() -> None:
 
 
 def run_self_test() -> None:
-    print("=== САМОПРОВЕРКА ГИБРИДА v2.1 (НИЛИ + SMT + FVG) ===", flush=True)
+    print("=== САМОПРОВЕРКА ГИБРИДА (SMT + FVG) ===", flush=True)
     svc = ICTBotService()
     for asset in ("XAUUSD", "BTCUSDT", "ETHUSDT"):
         a = svc.run_single_asset_analysis(asset)
         p_h1 = render_ict_chart(a, focus_tf="H1")
         p_m15 = render_ict_chart(a, focus_tf="M15")
         print(f"\n[{asset}] {a.data.display_name} = {a.data.last_price} | SMT {a.data.smt_display_name} = {a.data.smt_last_price}")
-        print(f"  Top-Down Нили: {a.neely_top_down_label} | H1 River: {a.nrt_h1.river.environment_ru} ({a.nrt_h1.river.position_in_river_pct}%)")
+        print(f"  Top-Down Вектор: {a.neely_top_down_label} | H1 Канал: {a.nrt_h1.river.environment_ru} ({a.nrt_h1.river.position_in_river_pct}%)")
         print(f"  MOAT: {a.moat.state_ru}")
         print(f"  SMT: {a.smt.details_ru} | FVG M15: {len(a.fvgs_m15)} | FVG H1: {len(a.fvgs_h1)}")
         print(f"  Сигнал сейчас: {a.signal.model_name_ru if a.signal else a.watch_hint_ru}")
@@ -154,7 +154,7 @@ def run_self_test() -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="ICT Smart Money Telegram Signal Bot")
+    parser = argparse.ArgumentParser(description="Hybrid Wave + SMT/FVG Telegram Signal Bot")
     parser.add_argument("--headless", action="store_true", help="Серверный режим 24/7")
     parser.add_argument("--self-test", action="store_true", help="Живая самопроверка")
     args = parser.parse_args()

@@ -244,7 +244,7 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
                         msg = (
                             f"🛑 <b>СТОП-ЛОСС СРАБОТАЛ — {html.escape(tr.display_name)}</b>\n\n"
                             f"• Направление: <b>{'LONG' if d == 1 else 'SHORT'}</b>\n"
-                            f"• Вход: <code>{_fmt_p(asset, tr.entry_price)}</code> → Стоп NRT: <code>{_fmt_p(asset, tr.current_stop)}</code>\n"
+                            f"• Вход: <code>{_fmt_p(asset, tr.entry_price)}</code> → Стоп-лосс: <code>{_fmt_p(asset, tr.current_stop)}</code>\n"
                             f"• Результат: <b>-1.0R</b>."
                         )
                         st = "STOP_LOSS"
@@ -438,7 +438,7 @@ def format_statistics_html(tz_offset_hours: int = 3) -> str:
 
     if not rows:
         return (
-            "📊 <b>СТАТИСТИКА ГИБРИД-БОТА (НИЛИ + SMT/FVG)</b>\n"
+            "📊 <b>СТАТИСТИКА ГИБРИД-БОТА (SMT/FVG)</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             f"<i>Закрытых сделок пока нет (в работе сейчас: {open_cnt}).</i>\n\n"
             "Как только первая сделка закроется по TP1/БУ, TP2, TP3 или стоп-лоссу, "
@@ -487,7 +487,7 @@ def format_statistics_html(tz_offset_hours: int = 3) -> str:
         )
 
     return (
-        "📊 <b>СТАТИСТИКА ГИБРИД-БОТА (НИЛИ + SMT/FVG)</b>\n"
+        "📊 <b>СТАТИСТИКА ГИБРИД-БОТА (SMT/FVG)</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         f"📈 <b>Всего закрыто:</b> <code>{len(rows)}</code>  (в работе: {open_cnt})\n"
         f"✅ <b>Плюсов:</b> <code>{len(wins)}</code>  |  🛑 <b>Минусов:</b> <code>{len(losses)}</code>\n"
@@ -497,8 +497,8 @@ def format_statistics_html(tz_offset_hours: int = 3) -> str:
         f"{_asset_line('XAUUSD', '🥇 Золото')}\n"
         f"{_asset_line('BTCUSDT', '₿ Биткоин')}\n"
         f"{_asset_line('ETHUSDT', '🔷 Эфир')}\n"
-        "<b>По значку Нили на входе:</b>\n"
-        f"{_badge_line(True, '🟢/🔴 По тренду Нили')}\n"
+        "<b>По Top-Down Вектору на входе:</b>\n"
+        f"{_badge_line(True, '🟢/🔴 По тренду')}\n"
         f"{_badge_line(False, '🟡 На нейтральном (жёлтый)')}\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         "<b>Последние закрытые сделки (до 10):</b>\n"
@@ -515,7 +515,7 @@ def format_signal_message_html(sig: ICTTradeSignal, analysis: FullICTAnalysis) -
     emoji = "🟢" if sig.direction == 1 else "🔴"
     reasons_block = "\n".join(f"  • {html.escape(r)}" for r in sig.reasons_ru)
     ict_block = "\n".join(f"  • {html.escape(c)}" for c in sig.ict_confirmations) if sig.ict_confirmations else "  • —"
-    neely_sync = "  <i>[✅ по тренду Нили]</i>" if analysis.neely_top_down_dir == sig.direction else "  <i>[🟡 нейтральный фон]</i>"
+    neely_sync = "  <i>[✅ по тренду]</i>" if analysis.neely_top_down_dir == sig.direction else "  <i>[🟡 нейтральный фон]</i>"
 
     if asset == "XAUUSD":
         pos_header = f"📦 <b>Объём ({sig.risk_percent_used}% риска):</b>"
@@ -525,22 +525,22 @@ def format_signal_message_html(sig: ICTTradeSignal, analysis: FullICTAnalysis) -
         pos_header = f"📦 <b>Сколько {act_ru} (стоп ${r_str}):</b>"
 
     return (
-        f"{emoji} <b>ГИБРИД НИЛИ+ICT: {html.escape(sig.display_name)} — {sig.direction_str}</b>\n"
+        f"{emoji} <b>ГИБРИД-СИГНАЛ: {html.escape(sig.display_name)} — {sig.direction_str}</b>\n"
         f"<i>{html.escape(sig.model_name_ru)}</i>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"🎯 <b>Цена входа:</b> <code>{_fmt_p(asset, sig.entry_price)}</code>\n"
-        f"🛑 <b>Стоп-лосс NRT:</b> <code>{_fmt_p(asset, sig.stop_loss)}</code>\n"
+        f"🛑 <b>Стоп-лосс:</b> <code>{_fmt_p(asset, sig.stop_loss)}</code>\n"
         f"🛡 <b>TP1 (1/3 + Стоп в БУ):</b> <code>{_fmt_p(asset, sig.tp1)}</code>\n"
         f"💰 <b>TP2 (1/3 + Стоп на TP1):</b> <code>{_fmt_p(asset, sig.tp2)}</code>\n"
         f"🏆 <b>TP3 (Финальная 1/3):</b> <code>{_fmt_p(asset, sig.tp3)}</code>  <i>(R:R = {sig.rr_ratio}:1)</i>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"{pos_header}\n"
         f"<code>{html.escape(sig.position_size_label)}</code>\n\n"
-        f"🧠 <b>Ядро Нили ({sig.confidence_score:.0f}/100):</b>\n"
+        f"🧠 <b>Логика входа ({sig.confidence_score:.0f}/100):</b>\n"
         f"{reasons_block}\n\n"
-        f"⚡ <b>Подтверждения ICT (Умный снайпер):</b>\n"
+        f"⚡ <b>Фильтры (SMT / FVG):</b>\n"
         f"{ict_block}\n\n"
-        f"🧭 <b>Top-Down Вектор (Нили):</b> <b>{html.escape(analysis.neely_top_down_label)}</b>{neely_sync}\n"
+        f"🧭 <b>Top-Down Вектор:</b> <b>{html.escape(analysis.neely_top_down_label)}</b>{neely_sync}\n"
         f"📊 <b>Индекс MOAT:</b> {html.escape(analysis.moat.state_ru)}"
     )
 
@@ -553,20 +553,20 @@ def format_full_digest_html(analysis: FullICTAnalysis) -> str:
     fvg_h1_txt = ", ".join(f"{'▲' if z.direction == 1 else '▼'} {_fmt_p(asset, z.low)}–{_fmt_p(asset, z.high)}" for z in analysis.fvgs_h1[-2:]) or "нет свежих FVG"
 
     return (
-        f"📊 <b>ГИБРИДНЫЙ РАЗБОР (НИЛИ + SMT/FVG): {html.escape(d.display_name)}</b>\n"
+        f"📊 <b>ГИБРИДНЫЙ РАЗБОР (SMT / FVG): {html.escape(d.display_name)}</b>\n"
         f"💵 <b>Цена:</b> <code>{_fmt_p(asset, d.last_price)}</code>  <i>({html.escape(d.source_label)})</i>\n"
-        f"🧭 <b>Top-Down Вектор (Нили):</b> <b>{html.escape(analysis.neely_top_down_label)}</b>\n"
+        f"🧭 <b>Top-Down Вектор:</b> <b>{html.escape(analysis.neely_top_down_label)}</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"🌊 <b>Neely River (H1) + MOAT:</b>\n"
+        f"🌊 <b>Поток канала (H1) + MOAT:</b>\n"
         f"  • <b>Среда:</b> {html.escape(rv.environment_ru)} (<b>{rv.position_in_river_pct:.0f}%</b> русла, Speed {rv.river_speed_pct:.0f}%)\n"
         f"  • <b>Берега H1:</b> Юг <code>{_fmt_p(asset, rv.south_bank)}</code> | Центр <code>{_fmt_p(asset, rv.center_line)}</code> | Север <code>{_fmt_p(asset, rv.north_bank)}</code>\n"
         f"  • <b>Кто у руля:</b> {html.escape(analysis.nrt_h1.dominant_group_ru)}\n"
         f"  • <b>Индекс MOAT:</b> {html.escape(analysis.moat.state_ru)}\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"⚡ <b>Фильтры ICT (SMT + Имбалансы FVG):</b>\n"
+        f"⚡ <b>Фильтры (SMT + Имбалансы FVG):</b>\n"
         f"  • <b>SMT ({html.escape(d.smt_display_name)} = {d.smt_last_price}):</b> {html.escape(analysis.smt.details_ru)}\n"
         f"  • <b>FVG M15:</b> {html.escape(fvg_m15_txt)}\n"
         f"  • <b>FVG H1:</b> {html.escape(fvg_h1_txt)}\n\n"
-        f"🎯 <b>План гибрида сейчас:</b>\n"
+        f"🎯 <b>План сейчас:</b>\n"
         f"{html.escape(analysis.watch_hint_ru)}"
     )

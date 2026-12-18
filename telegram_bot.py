@@ -176,20 +176,31 @@ class ICTBotService:
         self._scan_thread = threading.Thread(target=self._scan_loop, name="ICTScan", daemon=True)
         self._poll_thread.start()
         self._scan_thread.start()
-        self.log(f"Гибрид-бот (Нили + ICT) @{self.bot_username} запущен! Сканируем Золото (+SMT Серебро), BTC (+SMT ETH) и ETH (+SMT BTC).")
+        self.log(f"Гибрид-бот @{self.bot_username} запущен! Сканируем Золото (+SMT Серебро), BTC (+SMT ETH) и ETH (+SMT BTC).")
 
     def stop(self) -> None:
         self._stop_event.set()
-        self.log("Остановка ICT-бота...")
+        self.log("Остановка гибрид-бота...")
 
     def run_single_asset_analysis(self, asset: str) -> FullICTAnalysis:
+        btc_td_dir: Optional[int] = None
+        if asset == "ETHUSDT":
+            btc_an = self.latest_analysis.get("BTCUSDT")
+            if btc_an is None or (time.time() - btc_an.data.fetched_at) > 180:
+                try:
+                    btc_an = self.run_single_asset_analysis("BTCUSDT")
+                except Exception:
+                    btc_an = None
+            if btc_an is not None:
+                btc_td_dir = btc_an.neely_top_down_dir
+
         if asset == "XAUUSD":
             data = fetch_gold_with_silver_smt()
         elif asset == "ETHUSDT":
             data = fetch_eth_with_btc_smt()
         else:
             data = fetch_btc_with_eth_smt()
-        analysis = analyze_ict_full(data)
+        analysis = analyze_ict_full(data, btc_top_down_dir=btc_td_dir)
         self.latest_analysis[asset] = analysis
         return analysis
 
@@ -226,11 +237,11 @@ class ICTBotService:
                         register_new_signal(sig)
                         cp = render_ict_chart(analysis, focus_tf="M15", override_signal=sig)
                         msg_html = format_signal_message_html(sig, analysis)
-                        self.log(f"ICT СИГНАЛ {sig.asset} {sig.direction_str} @ {sig.entry_price} | SL {sig.stop_loss} | TP3 {sig.tp3}")
+                        self.log(f"СИГНАЛ {sig.asset} {sig.direction_str} @ {sig.entry_price} | SL {sig.stop_loss} | TP3 {sig.tp3}")
                         if has_subs:
                             self.broadcast_photo_and_text(cp, msg_html)
                     else:
-                        self.log(f"Ночной тихий режим: пропущен новый ICT-вход по {sig.asset}.")
+                        self.log(f"Ночной тихий режим: пропущен новый вход по {sig.asset}.")
 
     def _scan_loop(self) -> None:
         while not self._stop_event.is_set():
@@ -256,7 +267,7 @@ class ICTBotService:
         c_risk = float(cfg.get("crypto_risk_usd", 30.0))
         c_risk_s = f"{c_risk:.0f}" if abs(c_risk - round(c_risk)) < 0.005 else f"{c_risk:.2f}"
         txt = (
-            f"⚙️ <b>НАСТРОЙКИ ГИБРИД-БОТА (НИЛИ + ICT)</b>\n"
+            f"⚙️ <b>НАСТРОЙКИ ГИБРИД-БОТА</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
             f"💵 <b>Стоп/риск BTC и ETH:</b> <code>${c_risk_s}</code> <i>(всегда полная сумма, без снижения)</i>\n"
             f"🥇 <b>Депозит Золото (MT5):</b> <code>${cfg['gold_deposit_usd']:.0f}</code> (риск <code>{cfg['risk_percent']}%</code>)\n"
@@ -352,19 +363,19 @@ class ICTBotService:
         cfg = load_settings()
         owner_id = cfg.get("owner_chat_id")
         if owner_id is not None and int(owner_id) != chat_id and chat_id not in [int(x) for x in cfg.get("chat_ids", [])]:
-            self.send_text(chat_id, "🔒 Это персональный ICT торговый бот владельца.")
+            self.send_text(chat_id, "🔒 Это персональный торговый бот владельца.")
             return
         register_chat_id(chat_id)
 
         if text.startswith("/start"):
             welcome = (
-                "👋 <b>Добро пожаловать в Гибрид-бот v2.1 (Гленн Нили + ICT SMT/FVG)!</b>\n\n"
-                "Бот объединяет сильнейшие элементы двух систем для <b>Золота (XAUUSD)</b>, <b>Биткоина (BTC-USDT)</b> и <b>Эфира (ETH-USDT)</b>:\n"
-                "• 🌊 <b>Ядро Гленна Нили:</b> точный Top-Down кружочек (D1/288m/H1 1-в-1), поток H1 Neely River, M15 Type 1 и объективный стоп NRT\n"
+                "👋 <b>Добро пожаловать в Гибридный торговый бот (SMT + FVG)!</b>\n\n"
+                "Бот объединяет волновой анализ потока и рыночные фильтры для <b>Золота (XAUUSD)</b>, <b>Биткоина (BTC-USDT)</b> и <b>Эфира (ETH-USDT)</b>:\n"
+                "• 🌊 <b>Волновое ядро:</b> точный Top-Down Вектор (D1/288m/H1), поток канала H1, M15 Type 1 и объективный стоп-лосс\n"
                 "• ⚡ <b>Щит SMT Divergence</b> (Золото/Серебро, BTC/ETH) — блокирует входы против умных денег\n"
                 "• 🟪 <b>Двойной фильтр Имбалансов (FVG)</b> — подтверждает живой импульс и <b>запрещает вход в встречную FVG-стену</b>\n"
-                "• 🧭 <b>Строгий гейт Нили:</b> против кружочка Нили сигналы не открываются (на жёлтом — можно в обе стороны)\n"
-                "• 🛡 Ведение сделок 24/7 (TP1/БУ → TP2 → TP3 / Стоп), <b>📊 Статистика</b> и одноразовые <b>🔔 Алерты</b>.\n\n"
+                "• 🧭 <b>Строгий гейт вектора:</b> против Top-Down Вектора сигналы не открываются (и по Эфиру входы против вектора Биткоина запрещены)\n"
+                "• 🛡 Ведение сделок 24/7 (TP1/БУ → TP2 → TP3 / Стоп), <b>📊 Статистика</b>, <b>💵 Риск $ (BTC/ETH)</b> и одноразовые <b>🔔 Алерты</b>.\n\n"
                 "👇 <b>Выберите действие кнопками внизу:</b>"
             )
             self.send_text(chat_id, welcome, reply_markup=MAIN_REPLY_KEYBOARD)
@@ -528,7 +539,7 @@ class ICTBotService:
             return
 
         if "Искать сигнал" in text:
-            self.send_text(chat_id, "🔍 Проверяю Золото (+SMT XAG) и Биткоин (+SMT ETH) по моделям ICT...")
+            self.send_text(chat_id, "🔍 Проверяю Золото, Биткоин и Эфир на наличие готовой точки входа...")
             found = False
             for asset in ("XAUUSD", "BTCUSDT", "ETHUSDT"):
                 try:
@@ -546,7 +557,7 @@ class ICTBotService:
                 b = self.latest_analysis.get("BTCUSDT")
                 self.send_text(
                     chat_id,
-                    "🛡 <b>Прямо сейчас готового сетапа ICT нет.</b>\n\n"
+                    "🛡 <b>Прямо сейчас готового сетапа нет.</b>\n\n"
                     f"🥇 <b>Золото:</b> {html.escape(g.watch_hint_ru if g else '—')}\n\n"
                     f"₿ <b>Биткоин:</b> {html.escape(b.watch_hint_ru if b else '—')}",
                     MAIN_REPLY_KEYBOARD,
@@ -558,7 +569,7 @@ class ICTBotService:
             if not trades:
                 self.send_text(chat_id, "📌 Активных сделок сейчас нет. Бот сканирует рынки каждую минуту.", MAIN_REPLY_KEYBOARD)
                 return
-            lines = ["📌 <b>АКТИВНЫЕ СДЕЛКИ (ГИБРИД НИЛИ + ICT):</b>\n"]
+            lines = ["📌 <b>АКТИВНЫЕ СДЕЛКИ (ГИБРИД):</b>\n"]
             btns = []
             for tr in trades:
                 cur_a = self.latest_analysis.get(tr.asset)
@@ -581,12 +592,12 @@ class ICTBotService:
 
         if "Памятка" in text:
             guide = (
-                "📘 <b>КАК РАБОТАЕТ ГИБРИД-БОТ v2.1 (НИЛИ + SMT / FVG):</b>\n\n"
-                "1️⃣ <b>Ядро Гленна Нили (1-в-1):</b> бот строит волновые графики D1 / 288m / H1 / M15, определяет Top-Down кружочек (🟢 Бычий / 🔴 Медвежий / 🟡 Нейтральный) и ищет сильнейшие импульсные входы: поток H1 Neely River (Bargain Hunters / Ускорение) и M15 NEoWave Type 1.\n"
-                "2️⃣ <b>Строгий гейт Нили:</b> против кружочка Нили сделка запрещена. На 🟡 нейтральном рынке входы разрешены и считаются отдельно в статистике.\n"
-                "3️⃣ <b>2 проверенных щита ICT (Свипы и запоздалый H1 Type 1 удалены):</b>\n"
+                "📘 <b>КАК РАБОТАЕТ ГИБРИД-БОТ (SMT / FVG):</b>\n\n"
+                "1️⃣ <b>Волновой анализ (D1 / 288m / H1 / M15):</b> бот определяет Top-Down Вектор (🟢 Бычий / 🔴 Медвежий / 🟡 Нейтральный) и ищет сильнейшие импульсные входы: поток канала H1 (Bargain Hunters / Ускорение) и M15 Type 1.\n"
+                "2️⃣ <b>Строгий гейт вектора:</b> против своего Top-Down Вектора сделка запрещена. Дополнительно <b>Эфир не даёт входы против Top-Down Вектора Биткоина</b> (а Биткоин на Эфир не смотрит).\n"
+                "3️⃣ <b>2 проверенных щита (SMT + FVG):</b>\n"
                 "  • ⚡ <b>Щит SMT Divergence</b> (Золото/Серебро, BTC/ETH на H1/M15) — встречная SMT жёстко блокирует вход.\n"
-                "  • 🟪 <b>Двойной фильтр Имбалансов FVG</b> (H1/M15) — блокирует вход прямо в стену встречного FVG (≤ 1 ATR) и требует живой свежий/близкий попутный FVG для M15 Type 1 (а в режиме 💎 Строгий A+ — для всех входов).\n"
+                "  • 🟪 <b>Двойной фильтр Имбалансов FVG</b> (H1/M15, только неоттестированные зоны) — блокирует вход прямо в стену встречного FVG (≤ 1 ATR) и требует живой попутный FVG для M15 Type 1.\n"
                 "4️⃣ <b>Ведение третями 24/7:</b> TP1 (+1.25R) → закрыть 1/3 и стоп в БУ; TP2 (+2.20R) → закрыть 1/3 и стоп на TP1; TP3 (≥ 3.25R) → финальная 1/3."
             )
             self.send_text(chat_id, guide, reply_markup=MAIN_REPLY_KEYBOARD)
@@ -676,7 +687,7 @@ class ICTBotService:
             clear_signal_history()
             ack = "Статистика очищена"
             if chat_id:
-                self.send_text(chat_id, "🗑 <b>Статистика ICT-бота сброшена.</b> Отсчёт начат заново.", MAIN_REPLY_KEYBOARD)
+                self.send_text(chat_id, "🗑 <b>Статистика бота сброшена.</b> Отсчёт начат заново.", MAIN_REPLY_KEYBOARD)
 
         if token and cb_id:
             try:

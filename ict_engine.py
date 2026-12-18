@@ -138,11 +138,11 @@ class FullICTAnalysis:
 
 
 def _round_p(asset: str, p: float) -> float:
-    return round(p, 2) if asset == "XAUUSD" else round(p, 1)
+    return round(p, 2) if asset in ("XAUUSD", "ETHUSDT") else round(p, 1)
 
 
 def _fmt_p(asset: str, p: float) -> str:
-    return f"{p:.2f}" if asset == "XAUUSD" else f"{p:.1f}"
+    return f"{p:.2f}" if asset in ("XAUUSD", "ETHUSDT") else f"{p:.1f}"
 
 
 # =====================================================================
@@ -336,8 +336,12 @@ def _detect_smt_tf(p_bars: List[Bar], c_bars: List[Bar], tf: str, p_name: str, c
 
 
 def compute_smt(data: ICTAssetData) -> SMTResult:
-    p_s = "Золото" if data.asset == "XAUUSD" else "BTC"
-    c_s = "Серебро" if data.asset == "XAUUSD" else "ETH"
+    if data.asset == "XAUUSD":
+        p_s, c_s = "Золото", "Серебро"
+    elif data.asset == "ETHUSDT":
+        p_s, c_s = "ETH", "BTC"
+    else:
+        p_s, c_s = "BTC", "ETH"
     d_h1, t_h1 = _detect_smt_tf(data.bars_h1, data.smt_bars_h1, "H1", p_s, c_s)
     d_m15, t_m15 = _detect_smt_tf(data.bars_m15, data.smt_bars_m15, "M15", p_s, c_s)
     tfs, dets, fdir = [], [], 0
@@ -425,6 +429,10 @@ def _format_position_size(asset: str, entry: float, stop: float, deposit_usd: fl
         if raw_lots < 0.01:
             return risk_usd, f"0.01 лота MT5 (мин. лот даст риск ~${actual_risk:.2f} при целевом ${risk_usd:.2f})"
         return risk_usd, f"{lots:.2f} лота MT5 (риск ${actual_risk:.2f} = {risk_pct:.1f}% от ${deposit_usd:.0f})"
+    if asset == "ETHUSDT":
+        eth_qty = risk_usd / dist
+        notional = eth_qty * entry
+        return risk_usd, f"{eth_qty:.3f} ETH (~${notional:.0f} объём на BingX, риск ${risk_usd:.2f})"
     btc_qty = risk_usd / dist
     notional = btc_qty * entry
     return risk_usd, f"{btc_qty:.4f} BTC (~${notional:.0f} объём на BingX, риск ${risk_usd:.2f})"
@@ -432,7 +440,7 @@ def _format_position_size(asset: str, entry: float, stop: float, deposit_usd: fl
 
 def analyze_ict_full(data: ICTAssetData) -> FullICTAnalysis:
     cfg = load_settings()
-    tick = 0.05 if data.asset == "XAUUSD" else 1.0
+    tick = 0.05 if data.asset == "XAUUSD" else (0.1 if data.asset == "ETHUSDT" else 1.0)
     cur_p = data.last_price
 
     # 1. ПОЛНЫЙ АНАЛИЗ ГЛЕННА НИЛИ (1-В-1 С ПЕРВЫМ БОТОМ!)
@@ -609,7 +617,7 @@ def analyze_ict_full(data: ICTAssetData) -> FullICTAnalysis:
         recent_b = data.bars_m15[-16:]
         atr_m15 = sum(b.high - b.low for b in recent_b) / max(1, len(recent_b))
         buf = max(tick * 3, atr_m15 * 0.35)
-        if data.asset == "BTCUSDT":
+        if data.asset in ("BTCUSDT", "ETHUSDT"):
             min_d, max_d = max(atr_m15 * 1.45, cur_p * 0.0055), max(atr_m15 * 4.2, cur_p * 0.015)
         else:
             min_d, max_d = max(atr_m15 * 1.25, cur_p * 0.0025), max(atr_m15 * 4.0, cur_p * 0.012)
@@ -635,7 +643,12 @@ def analyze_ict_full(data: ICTAssetData) -> FullICTAnalysis:
 
         base_risk = float(cfg.get("risk_percent", 1.0))
         used_risk = round(min(1.0, base_risk * 0.5), 2) if neo_h1.predictability_phase == "MIDDLE_REVERSE_LOGIC" else base_risk
-        dep = float(cfg.get("gold_deposit_usd", 1000.0) if data.asset == "XAUUSD" else cfg.get("btc_deposit_usd", 1000.0))
+        if data.asset == "XAUUSD":
+            dep = float(cfg.get("gold_deposit_usd", 1000.0))
+        elif data.asset == "ETHUSDT":
+            dep = float(cfg.get("eth_deposit_usd", 1000.0))
+        else:
+            dep = float(cfg.get("btc_deposit_usd", 1000.0))
         risk_usd, pos_lbl = _format_position_size(data.asset, cur_p, stop_loss, dep, used_risk)
 
         n_badge = "🟢 тренд" if td_dir == 1 else ("🔴 тренд" if td_dir == -1 else "🟡 нейтрал")

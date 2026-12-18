@@ -124,7 +124,7 @@ def init_db() -> None:
 
 
 def _fmt_p(asset: str, p: float) -> str:
-    return f"{p:.2f}" if asset == "XAUUSD" else f"{p:.1f}"
+    return f"{p:.2f}" if asset in ("XAUUSD", "ETHUSDT") else f"{p:.1f}"
 
 
 def get_active_trades(asset: Optional[str] = None) -> List[ActiveTradeRecord]:
@@ -480,7 +480,7 @@ def format_statistics_html(tz_offset_hours: int = 3) -> str:
     for asset, d, ep, cp, st, cts, clts, rr, n_badge in rows[:10]:
         dt_s = datetime.datetime.fromtimestamp(float(clts or cts), tz).strftime("%d.%m %H:%M")
         ic = "🟢" if float(rr) > 0 else "🔴"
-        sym = "XAU" if asset == "XAUUSD" else "BTC"
+        sym = "XAU" if asset == "XAUUSD" else ("ETH" if asset == "ETHUSDT" else "BTC")
         cp_s = _fmt_p(asset, float(cp)) if cp is not None else "—"
         recent_lines.append(
             f"  {ic} <code>{dt_s}</code> {sym} {'L' if int(d) == 1 else 'S'} [{html.escape(str(n_badge))}] ({_fmt_p(asset, float(ep))}→{cp_s}) · <b>{float(rr):+.2f}R</b> <i>{st_map.get(st, st)}</i>"
@@ -496,6 +496,7 @@ def format_statistics_html(tz_offset_hours: int = 3) -> str:
         "<b>По инструментам:</b>\n"
         f"{_asset_line('XAUUSD', '🥇 Золото')}\n"
         f"{_asset_line('BTCUSDT', '₿ Биткоин')}\n"
+        f"{_asset_line('ETHUSDT', '🔷 Эфир')}\n"
         "<b>По значку Нили на входе:</b>\n"
         f"{_badge_line(True, '🟢/🔴 По тренду Нили')}\n"
         f"{_badge_line(False, '🟡 На нейтральном (жёлтый)')}\n"

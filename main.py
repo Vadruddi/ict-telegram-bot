@@ -36,6 +36,7 @@ def _apply_cloud_env() -> None:
     for ek, ck in {
         "GOLD_DEPOSIT_USD": "gold_deposit_usd",
         "BTC_DEPOSIT_USD": "btc_deposit_usd",
+        "ETH_DEPOSIT_USD": "eth_deposit_usd",
         "RISK_PERCENT": "risk_percent",
         "GOLD_BROKER_OFFSET_USD": "gold_broker_offset_usd",
     }.items():
@@ -67,6 +68,7 @@ def _start_health_server(svc: ICTBotService, port: int) -> Optional[http.server.
                 return
             xau = svc.latest_analysis.get("XAUUSD")
             btc = svc.latest_analysis.get("BTCUSDT")
+            eth = svc.latest_analysis.get("ETHUSDT")
             body = json.dumps(
                 {
                     "status": "ok",
@@ -78,7 +80,7 @@ def _start_health_server(svc: ICTBotService, port: int) -> Optional[http.server.
                     "xauusd_price": xau.data.last_price if xau else None,
                     "xagusd_smt": xau.data.smt_last_price if xau else None,
                     "btcusdt_price": btc.data.last_price if btc else None,
-                    "ethusdt_smt": btc.data.smt_last_price if btc else None,
+                    "ethusdt_price": eth.data.last_price if eth else (btc.data.smt_last_price if btc else None),
                 },
                 ensure_ascii=False,
             ).encode("utf-8")
@@ -136,7 +138,7 @@ def run_headless() -> None:
 def run_self_test() -> None:
     print("=== САМОПРОВЕРКА ГИБРИДА v2.1 (НИЛИ + SMT + FVG) ===", flush=True)
     svc = ICTBotService()
-    for asset in ("XAUUSD", "BTCUSDT"):
+    for asset in ("XAUUSD", "BTCUSDT", "ETHUSDT"):
         a = svc.run_single_asset_analysis(asset)
         p_h1 = render_ict_chart(a, focus_tf="H1")
         p_m15 = render_ict_chart(a, focus_tf="M15")

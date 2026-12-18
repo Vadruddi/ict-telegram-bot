@@ -18,7 +18,7 @@ import requests
 
 from chart_renderer import render_ict_chart
 from config import load_settings, register_chat_id, save_settings, update_setting
-from data_feed import fetch_btc_with_eth_smt, fetch_gold_with_silver_smt
+from data_feed import fetch_btc_with_eth_smt, fetch_eth_with_btc_smt, fetch_gold_with_silver_smt
 from ict_engine import FullICTAnalysis, analyze_ict_full
 from profit_protection import (
     add_price_alert,
@@ -40,7 +40,7 @@ from profit_protection import (
 
 MAIN_REPLY_KEYBOARD = {
     "keyboard": [
-        [{"text": "🥇 Золото (XAUUSD)"}, {"text": "₿ Биткоин (BTC)"}],
+        [{"text": "🥇 Золото (XAUUSD)"}, {"text": "₿ Биткоин (BTC)"}, {"text": "🔷 Эфир (ETH)"}],
         [{"text": "📊 Статистика"}, {"text": "🔔 Алерты"}],
         [{"text": "📌 Активные сделки"}, {"text": "⚙️ Настройки"}],
         [{"text": "❓ Памятка Гибрид"}],
@@ -175,14 +175,19 @@ class ICTBotService:
         self._scan_thread = threading.Thread(target=self._scan_loop, name="ICTScan", daemon=True)
         self._poll_thread.start()
         self._scan_thread.start()
-        self.log(f"Гибрид-бот (Нили + ICT) @{self.bot_username} запущен! Сканируем Золото (+SMT Серебро) и BTC (+SMT ETH).")
+        self.log(f"Гибрид-бот (Нили + ICT) @{self.bot_username} запущен! Сканируем Золото (+SMT Серебро), BTC (+SMT ETH) и ETH (+SMT BTC).")
 
     def stop(self) -> None:
         self._stop_event.set()
         self.log("Остановка ICT-бота...")
 
     def run_single_asset_analysis(self, asset: str) -> FullICTAnalysis:
-        data = fetch_gold_with_silver_smt() if asset == "XAUUSD" else fetch_btc_with_eth_smt()
+        if asset == "XAUUSD":
+            data = fetch_gold_with_silver_smt()
+        elif asset == "ETHUSDT":
+            data = fetch_eth_with_btc_smt()
+        else:
+            data = fetch_btc_with_eth_smt()
         analysis = analyze_ict_full(data)
         self.latest_analysis[asset] = analysis
         return analysis
@@ -193,7 +198,7 @@ class ICTBotService:
             has_subs = bool(cfg.get("chat_ids"))
             allow_new = is_within_active_hours(cfg)
 
-            for asset in ("XAUUSD", "BTCUSDT"):
+            for asset in ("XAUUSD", "BTCUSDT", "ETHUSDT"):
                 if self._stop_event.is_set():
                     break
                 try:
@@ -252,11 +257,12 @@ class ICTBotService:
             f"━━━━━━━━━━━━━━━━━━━━\n"
             f"🥇 <b>Депозит Золото (MT5):</b> <code>${cfg['gold_deposit_usd']:.0f}</code>\n"
             f"₿ <b>Депозит Биткоин (BingX):</b> <code>${cfg['btc_deposit_usd']:.0f}</code>\n"
+            f"🔷 <b>Депозит Эфир (BingX):</b> <code>${cfg['eth_deposit_usd']:.0f}</code>\n"
             f"🛡 <b>Риск на сделку:</b> <code>{cfg['risk_percent']}%</code>\n"
             f"🕒 <b>Режим сигналов:</b> {q_txt}\n"
             f"🎚 <b>Фильтр:</b> {sens}\n"
             f"🔧 <b>Поправка XAUUSD:</b> <code>{float(cfg.get('gold_broker_offset_usd', 0.0)):+.2f}$</code>\n\n"
-            f"<i>Команды:</i> <code>/gold 2000</code> | <code>/btc 2000</code> | <code>/offset +1.0</code>"
+            f"<i>Команды:</i> <code>/gold 2000</code> | <code>/btc 2000</code> | <code>/eth 2000</code> | <code>/offset +1.0</code>"
         )
         kb = {
             "inline_keyboard": [
@@ -294,11 +300,12 @@ class ICTBotService:
         rows: List[List[Dict[str, str]]] = [[
             {"text": "🥇 Золото (XAUUSD)", "callback_data": "alert_new:XAUUSD"},
             {"text": "₿ Биткоин (BTC)", "callback_data": "alert_new:BTCUSDT"},
+            {"text": "🔷 Эфир (ETH)", "callback_data": "alert_new:ETHUSDT"},
         ]]
         if alerts:
             lines.append("<b>Активные алерты:</b>")
             for al in alerts:
-                p_str = f"{al.target_price:.2f}" if al.asset == "XAUUSD" else f"{al.target_price:.1f}"
+                p_str = f"{al.target_price:.2f}" if al.asset in ("XAUUSD", "ETHUSDT") else f"{al.target_price:.1f}"
                 arrow = "📈 ≥" if al.condition == "ABOVE" else "📉 ≤"
                 lines.append(f"  • {html.escape(al.display_name)}: {arrow} <code>{p_str}</code>")
                 rows.append([{"text": f"✖ Удалить {al.asset} {p_str}", "callback_data": f"alert_del:{al.alert_id}"}])
@@ -321,7 +328,7 @@ class ICTBotService:
         if text.startswith("/start"):
             welcome = (
                 "👋 <b>Добро пожаловать в Гибрид-бот v2.1 (Гленн Нили + ICT SMT/FVG)!</b>\n\n"
-                "Бот объединяет сильнейшие элементы двух систем для <b>Золота (XAUUSD)</b> и <b>Биткоина (BTC-USDT)</b>:\n"
+                "Бот объединяет сильнейшие элементы двух систем для <b>Золота (XAUUSD)</b>, <b>Биткоина (BTC-USDT)</b> и <b>Эфира (ETH-USDT)</b>:\n"
                 "• 🌊 <b>Ядро Гленна Нили:</b> точный Top-Down кружочек (D1/288m/H1 1-в-1), поток H1 Neely River, M15 Type 1 и объективный стоп NRT\n"
                 "• ⚡ <b>Щит SMT Divergence</b> (Золото/Серебро, BTC/ETH) — блокирует входы против умных денег\n"
                 "• 🟪 <b>Двойной фильтр Имбалансов (FVG)</b> — подтверждает живой импульс и <b>запрещает вход в встречную FVG-стену</b>\n"
@@ -345,9 +352,18 @@ class ICTBotService:
             try:
                 val = max(50.0, float(text.split()[1].replace(",", ".")))
                 update_setting("btc_deposit_usd", val)
-                self.send_text(chat_id, f"✅ Депозит Биткоина обновлён: <b>${val:,.0f}</b>", MAIN_REPLY_KEYBOARD)
+                self.send_text(chat_id, f"✅ Депозит Биткоина обновлён: <b>${val:.0f}</b>", MAIN_REPLY_KEYBOARD)
             except Exception:
                 self.send_text(chat_id, "Пример: <code>/btc 2000</code>", MAIN_REPLY_KEYBOARD)
+            return
+
+        if text.startswith("/eth "):
+            try:
+                val = max(50.0, float(text.split()[1].replace(",", ".")))
+                update_setting("eth_deposit_usd", val)
+                self.send_text(chat_id, f"✅ Депозит Эфира обновлён: <b>${val:.0f}</b>", MAIN_REPLY_KEYBOARD)
+            except Exception:
+                self.send_text(chat_id, "Пример: <code>/eth 2000</code>", MAIN_REPLY_KEYBOARD)
             return
 
         if text.startswith("/offset "):
@@ -366,7 +382,7 @@ class ICTBotService:
             return
 
         if chat_id in self._pending_alert_asset:
-            menu_words = ("Золото", "Биткоин", "Статистика", "Искать сигнал", "Активные сделки", "Настройки", "Памятка", "/")
+            menu_words = ("Золото", "Биткоин", "Эфир", "Статистика", "Искать сигнал", "Активные сделки", "Настройки", "Памятка", "/")
             if not any(w in text for w in menu_words):
                 try:
                     target_p = float(text.replace(" ", "").replace(",", "."))
@@ -383,10 +399,10 @@ class ICTBotService:
                     except Exception:
                         cur_a = None
                 cur_p = cur_a.data.last_price if cur_a else target_p
-                disp = "🥇 Золото (XAUUSD)" if asset == "XAUUSD" else "₿ Биткоин (BTC-USDT)"
+                disp = "🥇 Золото (XAUUSD)" if asset == "XAUUSD" else ("🔷 Эфир (ETH-USDT)" if asset == "ETHUSDT" else "₿ Биткоин (BTC-USDT)")
                 rec = add_price_alert(chat_id, asset, disp, target_p, cur_p)
-                p_str = f"{rec.target_price:.2f}" if asset == "XAUUSD" else f"{rec.target_price:.1f}"
-                c_str = f"{cur_p:.2f}" if asset == "XAUUSD" else f"{cur_p:.1f}"
+                p_str = f"{rec.target_price:.2f}" if asset in ("XAUUSD", "ETHUSDT") else f"{rec.target_price:.1f}"
+                c_str = f"{cur_p:.2f}" if asset in ("XAUUSD", "ETHUSDT") else f"{cur_p:.1f}"
                 cond = "📈 при росте" if rec.condition == "ABOVE" else "📉 при падении"
                 self.send_text(
                     chat_id,
@@ -420,6 +436,18 @@ class ICTBotService:
                 self.send_text(chat_id, f"⚠️ Ошибка: {html.escape(str(e))}", MAIN_REPLY_KEYBOARD)
             return
 
+        if "Эфир" in text:
+            self.send_text(chat_id, "⏳ Анализирую Эфир (ETH) + SMT с Биткоином (BTC)...")
+            try:
+                a = self.run_single_asset_analysis("ETHUSDT")
+                cp = render_ict_chart(a, focus_tf="M15" if a.signal else "H1")
+                self.send_photo(chat_id, cp, caption_html=format_full_digest_html(a), reply_markup=MAIN_REPLY_KEYBOARD)
+                if a.signal:
+                    self.send_text(chat_id, format_signal_message_html(a.signal, a), reply_markup=MAIN_REPLY_KEYBOARD)
+            except Exception as e:
+                self.send_text(chat_id, f"⚠️ Ошибка: {html.escape(str(e))}", MAIN_REPLY_KEYBOARD)
+            return
+
         if "Статистика" in text or text.lower() == "/stats":
             tz_off = int(load_settings().get("timezone_offset_hours", 3))
             stats_html = format_statistics_html(tz_offset_hours=tz_off)
@@ -430,7 +458,7 @@ class ICTBotService:
         if "Искать сигнал" in text:
             self.send_text(chat_id, "🔍 Проверяю Золото (+SMT XAG) и Биткоин (+SMT ETH) по моделям ICT...")
             found = False
-            for asset in ("XAUUSD", "BTCUSDT"):
+            for asset in ("XAUUSD", "BTCUSDT", "ETHUSDT"):
                 try:
                     a = self.run_single_asset_analysis(asset)
                     if a.signal:
@@ -464,7 +492,7 @@ class ICTBotService:
                 cur_a = self.latest_analysis.get(tr.asset)
                 cur_p = cur_a.data.last_price if cur_a else tr.entry_price
                 cur_r = ((cur_p - tr.entry_price) * tr.direction) / max(abs(tr.entry_price - tr.initial_stop), 1e-8)
-                fp = (lambda v: f"{v:.2f}" if tr.asset == "XAUUSD" else f"{v:.1f}")
+                fp = (lambda v: f"{v:.2f}" if tr.asset in ("XAUUSD", "ETHUSDT") else f"{v:.1f}")
                 lines.append(
                     f"• <b>{html.escape(tr.display_name)}</b> — <b>{'LONG' if tr.direction == 1 else 'SHORT'}</b>\n"
                     f"  Вход: <code>{fp(tr.entry_price)}</code> | Сейчас: <code>{fp(cur_p)}</code> (<b>{cur_r:+.2f}R</b>)\n"
@@ -510,8 +538,9 @@ class ICTBotService:
             cfg = load_settings()
             cfg["gold_deposit_usd"] = v
             cfg["btc_deposit_usd"] = v
+            cfg["eth_deposit_usd"] = v
             save_settings(cfg)
-            ack = f"Депозиты: ${v:,.0f}"
+            ack = f"Депозиты: ${v:.0f}"
         elif data.startswith("hours:"):
             m = data.split(":")[1]
             cfg = load_settings()
@@ -542,9 +571,12 @@ class ICTBotService:
                 self._pending_alert_asset[chat_id] = asset
                 cur_a = self.latest_analysis.get(asset)
                 cur_p = cur_a.data.last_price if cur_a else None
-                disp = "🥇 Золото (XAUUSD)" if asset == "XAUUSD" else "₿ Биткоин (BTC-USDT)"
-                ex = "3700 или 3650.5" if asset == "XAUUSD" else "46000 или 44200"
-                c_line = f"\n• Текущая цена: <code>{cur_p}</code>" if cur_p else ""
+                disp = "🥇 Золото (XAUUSD)" if asset == "XAUUSD" else ("🔷 Эфир (ETH-USDT)" if asset == "ETHUSDT" else "₿ Биткоин (BTC-USDT)")
+                ex = "3700 или 3650.5" if asset == "XAUUSD" else ("1500 или 1420.5" if asset == "ETHUSDT" else "46000 или 44200")
+                c_line = (
+                    f"\n• Текущая цена: <code>{cur_p:.2f}</code>" if (cur_p and asset in ("XAUUSD", "ETHUSDT"))
+                    else (f"\n• Текущая цена: <code>{cur_p:.1f}</code>" if cur_p else "")
+                )
                 ack = f"Введите цену для {asset}"
                 self.send_text(chat_id, f"🔔 <b>Новый алерт — {disp}</b>{c_line}\n\nОтправьте цену числом (например: <code>{ex}</code>):", MAIN_REPLY_KEYBOARD)
         elif data.startswith("alert_del:"):

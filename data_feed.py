@@ -177,6 +177,60 @@ def fetch_btc_with_eth_smt() -> ICTAssetData:
     )
 
 
+def fetch_eth_with_btc_smt() -> ICTAssetData:
+    cfg = load_settings()
+    eth_sym = cfg.get("eth_spot_symbol", "ETH-USDT")
+    btc_sym = cfg.get("btc_spot_symbol", "BTC-USDT")
+    try:
+        d1 = _fetch_bingx_spot(eth_sym, "1d", 160)
+        h4 = _fetch_bingx_spot(eth_sym, "4h", 200)
+        h1 = _fetch_bingx_spot(eth_sym, "1h", 500)
+        m15 = _fetch_bingx_spot(eth_sym, "15m", 500)
+        m5 = _fetch_bingx_spot(eth_sym, "5m", 500)
+        m1 = _fetch_bingx_spot(eth_sym, "1m", 500)
+        btc_h1 = _fetch_bingx_spot(btc_sym, "1h", 200)
+        btc_m15 = _fetch_bingx_spot(btc_sym, "15m", 240)
+        source = f"BingX Spot ({eth_sym} + SMT {btc_sym})"
+    except Exception:
+        d1 = _fetch_binance_spot("ETHUSDT", "1d", 160)
+        h4 = _fetch_binance_spot("ETHUSDT", "4h", 200)
+        h1 = _fetch_binance_spot("ETHUSDT", "1h", 500)
+        m15 = _fetch_binance_spot("ETHUSDT", "15m", 500)
+        m5 = _fetch_binance_spot("ETHUSDT", "5m", 500)
+        m1 = _fetch_binance_spot("ETHUSDT", "1m", 500)
+        btc_h1 = _fetch_binance_spot("BTCUSDT", "1h", 200)
+        btc_m15 = _fetch_binance_spot("BTCUSDT", "15m", 240)
+        source = "Spot Reserve (ETHUSDT + SMT BTCUSDT)"
+
+    comb288: Dict[int, Bar] = {b.timestamp: b for b in aggregate_bars(h1, 17280)}
+    m15_288 = aggregate_bars(m15, 17280)
+    for b in m15_288[1:]:
+        comb288[b.timestamp] = b
+    b288 = [comb288[k] for k in sorted(comb288.keys())]
+
+    last_p = m1[-1].close if m1 else m15[-1].close
+    btc_last = btc_m15[-1].close if btc_m15 else (btc_h1[-1].close if btc_h1 else 0.0)
+    return ICTAssetData(
+        asset="ETHUSDT",
+        display_name="Эфир (ETH-USDT)",
+        source_label=source,
+        last_price=round(last_p, 2),
+        bars_d1=d1,
+        bars_288m=b288,
+        bars_h4=h4,
+        bars_h1=h1,
+        bars_m15=m15,
+        bars_m5=m5,
+        bars_m1=m1,
+        smt_asset="BTCUSDT",
+        smt_display_name="Биткоин (BTC-USDT)",
+        smt_last_price=round(btc_last, 1),
+        smt_bars_h1=btc_h1,
+        smt_bars_m15=btc_m15,
+        fetched_at=time.time(),
+    )
+
+
 # =====================================================================
 # METALS (GOLD XAUUSD + SILVER XAGUSD)
 # =====================================================================

@@ -24,6 +24,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "owner_chat_id": None,
     "gold_deposit_usd": 1000.0,
     "btc_deposit_usd": 1000.0,
+    "eth_deposit_usd": 1000.0,
     "risk_percent": 1.0,
     # Активные часы для новых входов (по часовому поясу трейдера UTC+3; ведение сделок и алерты — 24/7)
     "quiet_mode_enabled": True,

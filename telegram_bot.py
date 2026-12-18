@@ -253,7 +253,7 @@ class ICTBotService:
             else "Круглосуточно 24/7"
         )
         sens = "Строгий A+ (обязательный свежий/близкий FVG на всех входах)" if cfg.get("signal_sensitivity") == "strict" else "Стандарт Гибрид (Река H1 + M15 Type1 с FVG + щиты SMT/FVG)"
-        c_risk = float(cfg.get("crypto_risk_usd", 10.0))
+        c_risk = float(cfg.get("crypto_risk_usd", 30.0))
         c_risk_s = f"{c_risk:.0f}" if abs(c_risk - round(c_risk)) < 0.005 else f"{c_risk:.2f}"
         txt = (
             f"⚙️ <b>НАСТРОЙКИ ГИБРИД-БОТА (НИЛИ + ICT)</b>\n"
@@ -293,7 +293,7 @@ class ICTBotService:
         return txt, kb
 
     def _build_crypto_risk_markup(self) -> Tuple[str, Dict[str, Any]]:
-        c_risk = float(load_settings().get("crypto_risk_usd", 10.0))
+        c_risk = float(load_settings().get("crypto_risk_usd", 30.0))
         c_risk_s = f"{c_risk:.0f}" if abs(c_risk - round(c_risk)) < 0.005 else f"{c_risk:.2f}"
         txt = (
             f"💵 <b>РИСК (СТОП) В ДОЛЛАРАХ — BTC и ETH</b>\n"

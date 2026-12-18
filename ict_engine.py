@@ -658,7 +658,7 @@ def analyze_ict_full(data: ICTAssetData) -> FullICTAnalysis:
         else:
             # Для BTC и ETH всегда полная фиксированная сумма стопа в $ (crypto_risk_usd), без снижения!
             used_risk = base_risk
-            fixed_usd = max(1.0, float(cfg.get("crypto_risk_usd", 10.0)))
+            fixed_usd = max(1.0, float(cfg.get("crypto_risk_usd", 30.0)))
             dep = float(cfg.get("eth_deposit_usd", 1000.0) if data.asset == "ETHUSDT" else cfg.get("btc_deposit_usd", 1000.0))
             risk_usd, pos_lbl = _format_position_size(
                 data.asset, cur_p, stop_loss, dep, used_risk, direction=candidate_dir, fixed_risk_usd=fixed_usd

@@ -517,6 +517,13 @@ def format_signal_message_html(sig: ICTTradeSignal, analysis: FullICTAnalysis) -
     ict_block = "\n".join(f"  • {html.escape(c)}" for c in sig.ict_confirmations) if sig.ict_confirmations else "  • —"
     neely_sync = "  <i>[✅ по тренду Нили]</i>" if analysis.neely_top_down_dir == sig.direction else "  <i>[🟡 нейтральный фон]</i>"
 
+    if asset == "XAUUSD":
+        pos_header = f"📦 <b>Объём ({sig.risk_percent_used}% риска):</b>"
+    else:
+        act_ru = "КУПИТЬ" if sig.direction == 1 else "ПРОДАТЬ"
+        r_str = f"{sig.risk_usd:.0f}" if abs(sig.risk_usd - round(sig.risk_usd)) < 0.005 else f"{sig.risk_usd:.2f}"
+        pos_header = f"📦 <b>Сколько {act_ru} (стоп ${r_str}):</b>"
+
     return (
         f"{emoji} <b>ГИБРИД НИЛИ+ICT: {html.escape(sig.display_name)} — {sig.direction_str}</b>\n"
         f"<i>{html.escape(sig.model_name_ru)}</i>\n"
@@ -527,7 +534,7 @@ def format_signal_message_html(sig: ICTTradeSignal, analysis: FullICTAnalysis) -
         f"💰 <b>TP2 (1/3 + Стоп на TP1):</b> <code>{_fmt_p(asset, sig.tp2)}</code>\n"
         f"🏆 <b>TP3 (Финальная 1/3):</b> <code>{_fmt_p(asset, sig.tp3)}</code>  <i>(R:R = {sig.rr_ratio}:1)</i>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"📦 <b>Объём ({sig.risk_percent_used}% риска):</b>\n"
+        f"{pos_header}\n"
         f"<code>{html.escape(sig.position_size_label)}</code>\n\n"
         f"🧠 <b>Ядро Нили ({sig.confidence_score:.0f}/100):</b>\n"
         f"{reasons_block}\n\n"

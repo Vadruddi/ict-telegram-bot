@@ -41,9 +41,9 @@ from profit_protection import (
 MAIN_REPLY_KEYBOARD = {
     "keyboard": [
         [{"text": "🥇 Золото (XAUUSD)"}, {"text": "₿ Биткоин (BTC)"}, {"text": "🔷 Эфир (ETH)"}],
-        [{"text": "📊 Статистика"}, {"text": "🔔 Алерты"}],
-        [{"text": "📌 Активные сделки"}, {"text": "⚙️ Настройки"}],
-        [{"text": "❓ Памятка Гибрид"}],
+        [{"text": "💵 Риск $ (BTC/ETH)"}, {"text": "🔔 Алерты"}],
+        [{"text": "📊 Статистика"}, {"text": "📌 Активные сделки"}],
+        [{"text": "⚙️ Настройки"}, {"text": "❓ Памятка Гибрид"}],
     ],
     "resize_keyboard": True,
     "is_persistent": True,
@@ -76,6 +76,7 @@ class ICTBotService:
         self.bot_username: str = ""
         self.latest_analysis: Dict[str, FullICTAnalysis] = {}
         self._pending_alert_asset: Dict[int, str] = {}
+        self._pending_crypto_risk: set[int] = set()
         self._scan_lock = threading.Lock()
         init_db()
 
@@ -252,17 +253,17 @@ class ICTBotService:
             else "Круглосуточно 24/7"
         )
         sens = "Строгий A+ (обязательный свежий/близкий FVG на всех входах)" if cfg.get("signal_sensitivity") == "strict" else "Стандарт Гибрид (Река H1 + M15 Type1 с FVG + щиты SMT/FVG)"
+        c_risk = float(cfg.get("crypto_risk_usd", 10.0))
+        c_risk_s = f"{c_risk:.0f}" if abs(c_risk - round(c_risk)) < 0.005 else f"{c_risk:.2f}"
         txt = (
             f"⚙️ <b>НАСТРОЙКИ ГИБРИД-БОТА (НИЛИ + ICT)</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"🥇 <b>Депозит Золото (MT5):</b> <code>${cfg['gold_deposit_usd']:.0f}</code>\n"
-            f"₿ <b>Депозит Биткоин (BingX):</b> <code>${cfg['btc_deposit_usd']:.0f}</code>\n"
-            f"🔷 <b>Депозит Эфир (BingX):</b> <code>${cfg['eth_deposit_usd']:.0f}</code>\n"
-            f"🛡 <b>Риск на сделку:</b> <code>{cfg['risk_percent']}%</code>\n"
+            f"💵 <b>Стоп/риск BTC и ETH:</b> <code>${c_risk_s}</code> <i>(всегда полная сумма, без снижения)</i>\n"
+            f"🥇 <b>Депозит Золото (MT5):</b> <code>${cfg['gold_deposit_usd']:.0f}</code> (риск <code>{cfg['risk_percent']}%</code>)\n"
             f"🕒 <b>Режим сигналов:</b> {q_txt}\n"
             f"🎚 <b>Фильтр:</b> {sens}\n"
             f"🔧 <b>Поправка XAUUSD:</b> <code>{float(cfg.get('gold_broker_offset_usd', 0.0)):+.2f}$</code>\n\n"
-            f"<i>Команды:</i> <code>/gold 2000</code> | <code>/btc 2000</code> | <code>/eth 2000</code> | <code>/offset +1.0</code>"
+            f"<i>Команды:</i> <code>/risk_usd 50</code> | <code>/gold 2000</code> | <code>/offset +1.0</code>"
         )
         kb = {
             "inline_keyboard": [
@@ -286,6 +287,36 @@ class ICTBotService:
                 [
                     {"text": "⚖️ Стандарт Гибрид", "callback_data": "sens:normal"},
                     {"text": "💎 Строгий A+", "callback_data": "sens:strict"},
+                ],
+            ]
+        }
+        return txt, kb
+
+    def _build_crypto_risk_markup(self) -> Tuple[str, Dict[str, Any]]:
+        c_risk = float(load_settings().get("crypto_risk_usd", 10.0))
+        c_risk_s = f"{c_risk:.0f}" if abs(c_risk - round(c_risk)) < 0.005 else f"{c_risk:.2f}"
+        txt = (
+            f"💵 <b>РИСК (СТОП) В ДОЛЛАРАХ — BTC и ETH</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"• Текущая сумма стопа: <b><code>${c_risk_s}</code></b>\n"
+            f"• Действует на <b>Биткоин (BTC)</b> и <b>Эфир (ETH)</b> (всегда на полную сумму, без снижения).\n"
+            f"• В каждом сигнале бот сразу посчитает, <b>сколько именно BTC или ETH нужно КУПИТЬ / ПРОДАТЬ</b>.\n"
+            f"• <i>Золото (XAUUSD) эта настройка не затрагивает.</i>\n\n"
+            f"👇 <b>Нажмите готовую сумму или просто отправьте своё число в чат</b> (например: <code>25</code> или <code>75</code>):"
+        )
+        kb = {
+            "inline_keyboard": [
+                [
+                    {"text": "$5", "callback_data": "crisk:5"},
+                    {"text": "$10", "callback_data": "crisk:10"},
+                    {"text": "$20", "callback_data": "crisk:20"},
+                    {"text": "$30", "callback_data": "crisk:30"},
+                ],
+                [
+                    {"text": "$50", "callback_data": "crisk:50"},
+                    {"text": "$100", "callback_data": "crisk:100"},
+                    {"text": "$200", "callback_data": "crisk:200"},
+                    {"text": "$500", "callback_data": "crisk:500"},
                 ],
             ]
         }
@@ -375,14 +406,55 @@ class ICTBotService:
                 self.send_text(chat_id, "Пример: <code>/offset +0.80</code>", MAIN_REPLY_KEYBOARD)
             return
 
+        if text.startswith("/risk_usd "):
+            try:
+                val = max(1.0, float(text.split()[1].replace("$", "").replace(",", ".")))
+                update_setting("crypto_risk_usd", val)
+                self._pending_crypto_risk.discard(chat_id)
+                v_s = f"{val:.0f}" if abs(val - round(val)) < 0.005 else f"{val:.2f}"
+                self.send_text(chat_id, f"✅ Сумма стопа для BTC и ETH установлена: <b>${v_s}</b>", MAIN_REPLY_KEYBOARD)
+            except Exception:
+                self.send_text(chat_id, "Пример: <code>/risk_usd 50</code>", MAIN_REPLY_KEYBOARD)
+            return
+
+        if "Риск $" in text or text.lower() == "/risk_usd":
+            self._pending_alert_asset.pop(chat_id, None)
+            self._pending_crypto_risk.add(chat_id)
+            t, kb = self._build_crypto_risk_markup()
+            self.send_text(chat_id, t, reply_markup=kb)
+            return
+
         if "Алерты" in text or text.lower() == "/alert":
             self._pending_alert_asset.pop(chat_id, None)
+            self._pending_crypto_risk.discard(chat_id)
             t, kb = self._build_alerts_markup(chat_id)
             self.send_text(chat_id, t, reply_markup=kb)
             return
 
+        if chat_id in self._pending_crypto_risk:
+            menu_words = ("Золото", "Биткоин", "Эфир", "Статистика", "Алерты", "Искать сигнал", "Активные сделки", "Настройки", "Памятка", "Риск", "/")
+            if not any(w in text for w in menu_words):
+                try:
+                    val = float(text.replace("$", "").replace(" ", "").replace(",", "."))
+                    if val < 1.0:
+                        raise ValueError
+                except Exception:
+                    self.send_text(chat_id, "⚠️ Введите сумму стопа в долларах числом ≥ 1 (например: <code>25</code> или <code>50</code>).", MAIN_REPLY_KEYBOARD)
+                    return
+                self._pending_crypto_risk.discard(chat_id)
+                update_setting("crypto_risk_usd", val)
+                v_s = f"{val:.0f}" if abs(val - round(val)) < 0.005 else f"{val:.2f}"
+                self.send_text(
+                    chat_id,
+                    f"✅ <b>Риск (стоп) для BTC и ETH установлен: ${v_s}</b>\n"
+                    f"В каждом сигнале по Биткоину и Эфиру бот будет считать точное количество монет ровно под стоп <b>${v_s}</b>.",
+                    MAIN_REPLY_KEYBOARD,
+                )
+                return
+            self._pending_crypto_risk.discard(chat_id)
+
         if chat_id in self._pending_alert_asset:
-            menu_words = ("Золото", "Биткоин", "Эфир", "Статистика", "Искать сигнал", "Активные сделки", "Настройки", "Памятка", "/")
+            menu_words = ("Золото", "Биткоин", "Эфир", "Риск", "Алерты", "Статистика", "Искать сигнал", "Активные сделки", "Настройки", "Памятка", "/")
             if not any(w in text for w in menu_words):
                 try:
                     target_p = float(text.replace(" ", "").replace(",", "."))
@@ -529,7 +601,21 @@ class ICTBotService:
         chat_id = int(cb.get("message", {}).get("chat", {}).get("id", 0))
         ack = "Готово!"
 
-        if data.startswith("risk:"):
+        if data.startswith("crisk:"):
+            v = max(1.0, float(data.split(":")[1]))
+            update_setting("crypto_risk_usd", v)
+            if chat_id:
+                self._pending_crypto_risk.discard(chat_id)
+            v_s = f"{v:.0f}" if abs(v - round(v)) < 0.005 else f"{v:.2f}"
+            ack = f"Стоп BTC/ETH: ${v_s}"
+            if chat_id:
+                self.send_text(
+                    chat_id,
+                    f"✅ <b>Риск (стоп) для BTC и ETH обновлён: ${v_s}</b>\n"
+                    f"Теперь в каждом сигнале по Биткоину и Эфиру бот посчитает, сколько именно монет КУПИТЬ / ПРОДАТЬ под стоп <b>${v_s}</b>.",
+                    MAIN_REPLY_KEYBOARD,
+                )
+        elif data.startswith("risk:"):
             v = float(data.split(":")[1])
             update_setting("risk_percent", v)
             ack = f"Риск: {v}%"
@@ -568,6 +654,7 @@ class ICTBotService:
         elif data.startswith("alert_new:"):
             asset = data.split(":")[1]
             if chat_id:
+                self._pending_crypto_risk.discard(chat_id)
                 self._pending_alert_asset[chat_id] = asset
                 cur_a = self.latest_analysis.get(asset)
                 cur_p = cur_a.data.last_price if cur_a else None
@@ -597,7 +684,7 @@ class ICTBotService:
             except Exception:
                 pass
 
-        if chat_id and not data.startswith(("close:", "alert_new:", "alert_del:", "stats:")):
+        if chat_id and not data.startswith(("close:", "alert_new:", "alert_del:", "stats:", "crisk:")):
             t, kb = self._build_settings_markup()
             self.send_text(chat_id, f"✅ <b>{html.escape(ack)}</b>\n\n{t}", reply_markup=kb)
 

@@ -417,8 +417,16 @@ def detect_fvgs(bars: List[Bar], tf: str) -> List[FVGZone]:
 # 3. ГИБРИДНЫЙ АНАЛИЗ: ЯДРО НИЛИ + «УМНЫЙ СНАЙПЕР» ICT (SMT/SWEEP/FVG)
 # =====================================================================
 
-def _format_position_size(asset: str, entry: float, stop: float, deposit_usd: float, risk_pct: float) -> Tuple[float, str]:
-    risk_usd = round(deposit_usd * (risk_pct / 100.0), 2)
+def _format_position_size(
+    asset: str,
+    entry: float,
+    stop: float,
+    deposit_usd: float,
+    risk_pct: float,
+    direction: int = 1,
+    fixed_risk_usd: Optional[float] = None,
+) -> Tuple[float, str]:
+    risk_usd = round(float(fixed_risk_usd), 2) if fixed_risk_usd is not None else round(deposit_usd * (risk_pct / 100.0), 2)
     dist = abs(entry - stop)
     if dist <= 1e-8:
         return risk_usd, "—"
@@ -429,13 +437,14 @@ def _format_position_size(asset: str, entry: float, stop: float, deposit_usd: fl
         if raw_lots < 0.01:
             return risk_usd, f"0.01 лота MT5 (мин. лот даст риск ~${actual_risk:.2f} при целевом ${risk_usd:.2f})"
         return risk_usd, f"{lots:.2f} лота MT5 (риск ${actual_risk:.2f} = {risk_pct:.1f}% от ${deposit_usd:.0f})"
+    action_ru = "КУПИТЬ" if direction == 1 else "ПРОДАТЬ"
     if asset == "ETHUSDT":
         eth_qty = risk_usd / dist
         notional = eth_qty * entry
-        return risk_usd, f"{eth_qty:.3f} ETH (~${notional:.0f} объём на BingX, риск ${risk_usd:.2f})"
+        return risk_usd, f"{action_ru} {eth_qty:.3f} ETH (~${notional:.0f} на BingX)"
     btc_qty = risk_usd / dist
     notional = btc_qty * entry
-    return risk_usd, f"{btc_qty:.4f} BTC (~${notional:.0f} объём на BingX, риск ${risk_usd:.2f})"
+    return risk_usd, f"{action_ru} {btc_qty:.4f} BTC (~${notional:.0f} на BingX)"
 
 
 def analyze_ict_full(data: ICTAssetData) -> FullICTAnalysis:
@@ -642,14 +651,18 @@ def analyze_ict_full(data: ICTAssetData) -> FullICTAnalysis:
         rr = round(abs(tp3 - cur_p) / max(risk_d, 1e-9), 2)
 
         base_risk = float(cfg.get("risk_percent", 1.0))
-        used_risk = round(min(1.0, base_risk * 0.5), 2) if neo_h1.predictability_phase == "MIDDLE_REVERSE_LOGIC" else base_risk
         if data.asset == "XAUUSD":
+            used_risk = round(min(1.0, base_risk * 0.5), 2) if neo_h1.predictability_phase == "MIDDLE_REVERSE_LOGIC" else base_risk
             dep = float(cfg.get("gold_deposit_usd", 1000.0))
-        elif data.asset == "ETHUSDT":
-            dep = float(cfg.get("eth_deposit_usd", 1000.0))
+            risk_usd, pos_lbl = _format_position_size(data.asset, cur_p, stop_loss, dep, used_risk, direction=candidate_dir)
         else:
-            dep = float(cfg.get("btc_deposit_usd", 1000.0))
-        risk_usd, pos_lbl = _format_position_size(data.asset, cur_p, stop_loss, dep, used_risk)
+            # Для BTC и ETH всегда полная фиксированная сумма стопа в $ (crypto_risk_usd), без снижения!
+            used_risk = base_risk
+            fixed_usd = max(1.0, float(cfg.get("crypto_risk_usd", 10.0)))
+            dep = float(cfg.get("eth_deposit_usd", 1000.0) if data.asset == "ETHUSDT" else cfg.get("btc_deposit_usd", 1000.0))
+            risk_usd, pos_lbl = _format_position_size(
+                data.asset, cur_p, stop_loss, dep, used_risk, direction=candidate_dir, fixed_risk_usd=fixed_usd
+            )
 
         n_badge = "🟢 тренд" if td_dir == 1 else ("🔴 тренд" if td_dir == -1 else "🟡 нейтрал")
         sig_id = f"HYB_{data.asset}_{'L' if candidate_dir == 1 else 'S'}_{int(time.time())}"

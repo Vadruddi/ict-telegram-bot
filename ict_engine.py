@@ -433,14 +433,11 @@ def _format_position_size(
     dist = abs(entry - stop)
     if dist <= 1e-8:
         return risk_usd, "—"
-    if asset == "XAUUSD":
-        raw_lots = risk_usd / (dist * 100.0)
-        lots = max(0.01, math.floor(raw_lots * 100.0) / 100.0)
-        actual_risk = round(lots * dist * 100.0, 2)
-        if raw_lots < 0.01:
-            return risk_usd, f"0.01 лота MT5 (мин. лот даст риск ~${actual_risk:.2f} при целевом ${risk_usd:.2f})"
-        return risk_usd, f"{lots:.2f} лота MT5 (риск ${actual_risk:.2f} = {risk_pct:.1f}% от ${deposit_usd:.0f})"
     action_ru = "КУПИТЬ" if direction == 1 else "ПРОДАТЬ"
+    if asset == "XAUUSD":
+        gold_qty = risk_usd / dist
+        notional = gold_qty * entry
+        return risk_usd, f"{action_ru} {gold_qty:.4f} GOLD (~${notional:.0f} на BingX)"
     if asset == "ETHUSDT":
         eth_qty = risk_usd / dist
         notional = eth_qty * entry
@@ -659,28 +656,25 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
         tp3 = _round_p(data.asset, cur_p + candidate_dir * (3.25 * risk_d))
         rr = round(abs(tp3 - cur_p) / max(risk_d, 1e-9), 2)
 
-        base_risk = float(cfg.get("risk_percent", 1.0))
-        if data.asset == "XAUUSD":
-            used_risk = round(min(1.0, base_risk * 0.5), 2) if neo_h1.predictability_phase == "MIDDLE_REVERSE_LOGIC" else base_risk
-            dep = float(cfg.get("gold_deposit_usd", 1000.0))
-            risk_usd, pos_lbl = _format_position_size(data.asset, cur_p, stop_loss, dep, used_risk, direction=candidate_dir)
-        else:
-            # Для BTC и ETH всегда полная фиксированная сумма стопа в $ (crypto_risk_usd), без снижения!
-            used_risk = base_risk
-            fixed_usd = max(1.0, float(cfg.get("crypto_risk_usd", 30.0)))
-            dep = float(cfg.get("eth_deposit_usd", 1000.0) if data.asset == "ETHUSDT" else cfg.get("btc_deposit_usd", 1000.0))
-            risk_usd, pos_lbl = _format_position_size(
-                data.asset, cur_p, stop_loss, dep, used_risk, direction=candidate_dir, fixed_risk_usd=fixed_usd
-            )
+        # Для всех 3 пар BingX (Золото GOLD, BTC и ETH) — единая полная фиксированная сумма стопа в $ (crypto_risk_usd), без снижения!
+        used_risk = float(cfg.get("risk_percent", 1.0))
+        fixed_usd = max(1.0, float(cfg.get("crypto_risk_usd", 30.0)))
+        dep = float(
+            cfg.get("gold_deposit_usd", 1000.0) if data.asset == "XAUUSD"
+            else (cfg.get("eth_deposit_usd", 1000.0) if data.asset == "ETHUSDT" else cfg.get("btc_deposit_usd", 1000.0))
+        )
+        risk_usd, pos_lbl = _format_position_size(
+            data.asset, cur_p, stop_loss, dep, used_risk, direction=candidate_dir, fixed_risk_usd=fixed_usd
+        )
 
         n_badge = "🟢 тренд" if td_dir == 1 else ("🔴 тренд" if td_dir == -1 else "🟡 нейтрал")
         sig_id = f"HYB_{data.asset}_{'L' if candidate_dir == 1 else 'S'}_{int(time.time())}"
 
-        # Для BTC и ETH рассчитываем цену стоп-лосса на фьючерсах с учётом живой разницы со спотом (Золото не трогаем)
+        # Для всех 3 пар (BTC, ETH, Золото) рассчитываем цену стоп-лосса на фьючерсах BingX с учётом живой разницы со спотом
         fut_sl: Optional[float] = None
         fut_basis: Optional[float] = None
         fut_src = ""
-        if data.asset in ("BTCUSDT", "ETHUSDT") and data.futures_price is not None and data.futures_price > 0:
+        if data.futures_price is not None and data.futures_price > 0:
             raw_basis = data.futures_price - cur_p
             fut_basis = _round_p(data.asset, raw_basis)
             fut_sl = _round_p(data.asset, stop_loss + raw_basis)

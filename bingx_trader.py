@@ -96,6 +96,9 @@ class OrderPlan:
     live_fut_price: float = 0.0
     basis_used: float = 0.0
     fut_sl: float = 0.0
+    fut_tp1: float = 0.0
+    fut_tp2: float = 0.0
+    fut_tp3: float = 0.0
     tp_slices: List[OrderSlice] = field(default_factory=list)
     total_qty: float = 0.0
     notional_usd: float = 0.0
@@ -590,6 +593,9 @@ def prepare_order_plan(rec: PendingSignalRecord) -> OrderPlan:
         live_fut_price=live_fut,
         basis_used=basis,
         fut_sl=fut_sl,
+        fut_tp1=fut_tp1,
+        fut_tp2=fut_tp2,
+        fut_tp3=fut_tp3,
         tp_slices=tp_slices,
         total_qty=total_qty,
         notional_usd=notional,
@@ -617,15 +623,16 @@ def format_order_plan_html(plan: OrderPlan) -> str:
     )
     warn_block = f"\n\n{plan.warning_ru}" if plan.warning_ru else ""
     auto_be_note = (
-        "🛡 <i>Авто-БУ включён: после TP1 бот сам перенесёт стоп в БУ (+0.08%), после TP2 — на TP1, после закрытия очистит хвосты.</i>"
+        "🛡 <i>Авто-БУ включён: после TP1 бот сам перенесёт стоп в БУ (+0.12% с запасом на комиссию), после TP2 — на TP1, после закрытия очистит хвосты.</i>"
         if is_auto_be_enabled()
         else "<i>Авто-БУ выключен — трейлинг и перевод в БУ вы ведёте вручную в приложении BingX.</i>"
     )
+    pair_disp = f"{plan.symbol} (GOLD(XAU)-USDT)" if plan.symbol == "NCCOGOLD2USD-USDT" else plan.symbol
     return (
         f"🧾 <b>ПОДТВЕРЖДЕНИЕ ВХОДА НА BINGX</b>\n"
         f"Режим: <b>{mode_lbl}</b>  |  Позиции: <b>{plan.position_mode}</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"• Пара: <b>{plan.symbol}</b> ({html.escape(plan.display_name)})\n"
+        f"• Пара: <b>{pair_disp}</b> ({html.escape(plan.display_name)})\n"
         f"• Направление: <b>{dir_lbl}</b>\n"
         f"• Маржа / плечо: <b>{plan.margin_mode} {plan.leverage}x</b>\n"
         f"• Текущая цена (фьючерс): <code>{p_fn(plan.live_fut_price)}</code> <i>(разница со спотом {basis_s})</i>\n"
@@ -676,8 +683,21 @@ def execute_order_plan(plan: OrderPlan) -> ExecutionResult:
 
         od = (entry_res.get("data") or {}).get("order") or {}
         entry_id = str(od.get("orderId", ""))
-        filled_qty = float(od.get("executedQty") or 0.0) or plan.total_qty
-        avg_price = float(od.get("avgPrice") or 0.0) or plan.live_fut_price
+        filled_qty = float(od.get("executedQty") or 0.0)
+        avg_price = float(od.get("avgPrice") or 0.0)
+        # Если MARKET-ордер ещё не успел вернуть avgPrice/executedQty синхронно — дозапрашиваем 1 раз через 0.35 сек
+        if entry_id and (filled_qty <= 0 or avg_price <= 0):
+            try:
+                time.sleep(0.35)
+                q_res = _api_request("GET", "/openApi/swap/v2/trade/order", {"symbol": symbol, "orderId": entry_id}, signed=True)
+                if q_res.get("code") == 0:
+                    q_od = (q_res.get("data") or {}).get("order") or {}
+                    filled_qty = float(q_od.get("executedQty") or 0.0) or filled_qty
+                    avg_price = float(q_od.get("avgPrice") or 0.0) or avg_price
+            except Exception:
+                pass
+        filled_qty = filled_qty or plan.total_qty
+        avg_price = avg_price or plan.live_fut_price
 
         # 3. Стоп-лосс STOP_MARKET на 100% открытого объёма
         sl_ok = False
@@ -750,10 +770,10 @@ def execute_order_plan(plan: OrderPlan) -> ExecutionResult:
             except Exception as e:
                 tp_reports.append(f"  ⚠️ {slc.label}: ошибка — <code>{html.escape(str(e))}</code>")
 
-        # Определяем целевые цены TP1/TP2/TP3 для автосопровождения
-        p_tp1 = tp_prices.get("TP1", tp_slices[0].price if tp_slices else avg_price)
-        p_tp2 = tp_prices.get("TP2", tp_slices[1].price if len(tp_slices) >= 2 else p_tp1)
-        p_tp3 = tp_prices.get("TP3", tp_slices[-1].price if tp_slices else p_tp2)
+        # Определяем точные целевые цены TP1/TP2/TP3 для автосопровождения (из плана, даже если ордера слились в 1-2)
+        p_tp1 = plan.fut_tp1 if plan.fut_tp1 > 0 else tp_prices.get("TP1", tp_slices[0].price if tp_slices else avg_price)
+        p_tp2 = plan.fut_tp2 if plan.fut_tp2 > 0 else tp_prices.get("TP2", tp_slices[1].price if len(tp_slices) >= 2 else p_tp1)
+        p_tp3 = plan.fut_tp3 if plan.fut_tp3 > 0 else tp_prices.get("TP3", tp_slices[-1].price if tp_slices else p_tp2)
 
         managed = ManagedBingXTrade(
             signal_id=plan.signal_id,
@@ -936,14 +956,14 @@ def manage_open_bingx_trades() -> List[str]:
                     target_sl = cand_sl
                     stage_title = "💰 TP2 ВЗЯТ → СТОП ПЕРЕНЕСЁН НА TP1"
 
-            # 3. Проверяем TP1 -> перенос стопа в безубыток (+0.08% на комиссию)
+            # 3. Проверяем TP1 -> перенос стопа в безубыток (+0.12% буфер на вход+выход taker 0.05%+0.05% + проскальзывание)
             if not target_stage and tr.stage == "OPEN" and (tp1_filled or tp1_price_hit):
-                be_with_fee = round(tr.entry_price * (1.0 + d * 0.0008), tr.price_precision)
+                be_with_fee = round(tr.entry_price * (1.0 + d * 0.0012), tr.price_precision)
                 plain_be = round(tr.entry_price, tr.price_precision)
                 if (live_fut - be_with_fee) * d > 0 and (be_with_fee - tr.current_sl) * d > 0:
                     target_stage = "TP1_BE"
                     target_sl = be_with_fee
-                    stage_title = "🛡 TP1 ВЗЯТ → СТОП ПЕРЕВЕДЁН В БУ (+0.08%)"
+                    stage_title = "🛡 TP1 ВЗЯТ → СТОП ПЕРЕВЕДЁН В БУ (+0.12%)"
                 elif (live_fut - plain_be) * d > 0 and (plain_be - tr.current_sl) * d > 0:
                     target_stage = "TP1_BE"
                     target_sl = plain_be
@@ -1029,7 +1049,7 @@ def format_status_html() -> str:
             f"• Режим позиций: <b>{pos_mode}</b>\n"
             f"• Маржа / плечо: <b>{get_configured_margin_mode()} {get_configured_leverage()}x</b>\n"
             f"• Авто-БУ и очистка: <b>{auto_be_lbl}</b> (под контролем: {managed_cnt})\n"
-            f"• Пары: <code>BTC-USDT</code>, <code>ETH-USDT</code>, <code>NCCOGOLD2USD-USDT</code>\n\n"
+            f"• Пары: <code>BTC-USDT</code>, <code>ETH-USDT</code>, <code>NCCOGOLD2USD-USDT</code> (GOLD(XAU)-USDT)\n\n"
             f"<b>Открытые позиции:</b>\n{pos_block}"
         )
     except Exception as e:

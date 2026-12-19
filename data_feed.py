@@ -347,6 +347,7 @@ def _shift_bars(bars: List[Bar], delta: float, decimals: int = 2) -> List[Bar]:
 
 def fetch_gold_with_silver_smt() -> ICTAssetData:
     cfg = load_settings()
+    used_bingx_gold = False
     try:
         d1 = _fetch_bingx_swap("NCCOGOLD2USD-USDT", "1d", 160)
         h4 = _fetch_bingx_swap("NCCOGOLD2USD-USDT", "4h", 200)
@@ -355,6 +356,7 @@ def fetch_gold_with_silver_smt() -> ICTAssetData:
         m5 = _fetch_bingx_swap("NCCOGOLD2USD-USDT", "5m", 500)
         m1 = _fetch_bingx_swap("NCCOGOLD2USD-USDT", "1m", 500)
         source = "Forex Spot XAUUSD"
+        used_bingx_gold = True
     except Exception:
         d1 = _fetch_gate_swap("XAU_USDT", "1d", 160)
         h4 = _fetch_gate_swap("XAU_USDT", "4h", 200)
@@ -364,8 +366,28 @@ def fetch_gold_with_silver_smt() -> ICTAssetData:
         m1 = _fetch_gate_swap("XAU_USDT", "1m", 500)
         source = "Spot XAUUSD Reserve"
 
-    # Калибровка Золота к межбанку Swissquote + ручной сдвиг брокера
+    # Живая цена бессрочного фьючерса золота на BingX (NCCOGOLD2USD-USDT) для фьючерсного стопа и ордеров
     raw_last = m1[-1].close if m1 else m15[-1].close
+    gold_fut_price: Optional[float] = None
+    gold_fut_src = ""
+    try:
+        r_g = _SESSION.get(
+            "https://open-api.bingx.com/openApi/swap/v2/quote/price",
+            params={"symbol": "NCCOGOLD2USD-USDT"},
+            timeout=8,
+        )
+        r_g.raise_for_status()
+        pg = r_g.json()
+        if pg.get("code") == 0 and pg.get("data") and pg["data"].get("price") is not None:
+            gold_fut_price = round(float(pg["data"]["price"]), 2)
+            gold_fut_src = "BingX фьючерс"
+    except Exception:
+        pass
+    if gold_fut_price is None and used_bingx_gold and raw_last > 0:
+        gold_fut_price = round(raw_last, 2)
+        gold_fut_src = "BingX фьючерс"
+
+    # Калибровка Золота к межбанку Swissquote + ручной сдвиг брокера
     delta = 0.0
     if cfg.get("use_swissquote_spot_calibration", True):
         sq_gold = _fetch_swissquote_mid("XAU/USD")
@@ -426,4 +448,6 @@ def fetch_gold_with_silver_smt() -> ICTAssetData:
         smt_bars_h1=xag_h1,
         smt_bars_m15=xag_m15,
         fetched_at=time.time(),
+        futures_price=gold_fut_price,
+        futures_source_label=gold_fut_src,
     )

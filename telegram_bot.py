@@ -55,7 +55,7 @@ from profit_protection import (
 MAIN_REPLY_KEYBOARD = {
     "keyboard": [
         [{"text": "🥇 Золото (XAUUSD)"}, {"text": "₿ Биткоин (BTC)"}, {"text": "🔷 Эфир (ETH)"}],
-        [{"text": "💵 Риск $ (BTC/ETH)"}, {"text": "🔔 Алерты"}],
+        [{"text": "💵 Риск $ (стоп)"}, {"text": "🔔 Алерты"}],
         [{"text": "📊 Статистика"}, {"text": "📌 Активные сделки"}],
         [{"text": "⚙️ Настройки"}, {"text": "❓ Памятка Гибрид"}],
     ],
@@ -312,13 +312,12 @@ class ICTBotService:
         txt = (
             f"⚙️ <b>НАСТРОЙКИ ГИБРИД-БОТА</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"💵 <b>Стоп/риск BTC и ETH:</b> <code>${c_risk_s}</code> <i>(всегда полная сумма, без снижения)</i>\n"
+            f"💵 <b>Стоп/риск (BTC / ETH / Золото):</b> <code>${c_risk_s}</code> <i>(единый фиксированный стоп на BingX)</i>\n"
             f"🛡 <b>Авто-БУ BingX:</b> {auto_be_txt}\n"
-            f"🥇 <b>Депозит Золото (MT5):</b> <code>${cfg['gold_deposit_usd']:.0f}</code> (риск <code>{cfg['risk_percent']}%</code>)\n"
             f"🕒 <b>Режим сигналов:</b> {q_txt}\n"
             f"🎚 <b>Фильтр:</b> {sens}\n"
             f"🔧 <b>Поправка XAUUSD:</b> <code>{float(cfg.get('gold_broker_offset_usd', 0.0)):+.2f}$</code>\n\n"
-            f"<i>Команды:</i> <code>/risk_usd 50</code> | <code>/bingx</code> | <code>/leverage 20</code> | <code>/gold 2000</code> | <code>/offset +1.0</code>"
+            f"<i>Команды:</i> <code>/risk_usd 50</code> | <code>/bingx</code> | <code>/leverage 20</code> | <code>/offset +1.0</code>"
         )
         kb = {
             "inline_keyboard": [
@@ -357,12 +356,11 @@ class ICTBotService:
         c_risk = float(load_settings().get("crypto_risk_usd", 30.0))
         c_risk_s = f"{c_risk:.0f}" if abs(c_risk - round(c_risk)) < 0.005 else f"{c_risk:.2f}"
         txt = (
-            f"💵 <b>РИСК (СТОП) В ДОЛЛАРАХ — BTC и ETH</b>\n"
+            f"💵 <b>РИСК (СТОП) В ДОЛЛАРАХ — BTC, ETH и ЗОЛОТО</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
             f"• Текущая сумма стопа: <b><code>${c_risk_s}</code></b>\n"
-            f"• Действует на <b>Биткоин (BTC)</b> и <b>Эфир (ETH)</b> (всегда на полную сумму, без снижения).\n"
-            f"• В каждом сигнале бот сразу посчитает, <b>сколько именно BTC или ETH нужно КУПИТЬ / ПРОДАТЬ</b>.\n"
-            f"• <i>Золото (XAUUSD) эта настройка не затрагивает.</i>\n\n"
+            f"• Действует на <b>Биткоин (BTC)</b>, <b>Эфир (ETH)</b> и <b>Золото (GOLD на BingX)</b> — всегда на полную сумму, без снижения.\n"
+            f"• В каждом сигнале и при открытии сделки на BingX бот автоматически посчитает точный объём под стоп <b>${c_risk_s}</b>.\n\n"
             f"👇 <b>Нажмите готовую сумму или просто отправьте своё число в чат</b> (например: <code>25</code> или <code>75</code>):"
         )
         kb = {
@@ -425,7 +423,7 @@ class ICTBotService:
                 "• ⚡ <b>Щит SMT Divergence</b> (Золото/Серебро, BTC/ETH) — блокирует входы против умных денег\n"
                 "• 🟪 <b>Двойной фильтр Имбалансов (FVG)</b> — подтверждает живой импульс и <b>запрещает вход в встречную FVG-стену</b>\n"
                 "• 🧭 <b>Строгий гейт вектора:</b> против Top-Down Вектора сигналы не открываются (и по Эфиру входы против вектора Биткоина запрещены)\n"
-                "• 🛡 Ведение сделок 24/7 (TP1/БУ → TP2 → TP3 / Стоп), <b>📊 Статистика</b>, <b>💵 Риск $ (BTC/ETH)</b> и одноразовые <b>🔔 Алерты</b>.\n\n"
+                "• 🛡 Ведение сделок 24/7 (TP1/БУ → TP2 → TP3 / Стоп), вход по кнопке на BingX с Авто-БУ, <b>📊 Статистика</b>, <b>💵 Риск $ (стоп)</b> и одноразовые <b>🔔 Алерты</b>.\n\n"
                 "👇 <b>Выберите действие кнопками внизу:</b>"
             )
             self.send_text(chat_id, welcome, reply_markup=MAIN_REPLY_KEYBOARD)
@@ -473,7 +471,7 @@ class ICTBotService:
                 update_setting("crypto_risk_usd", val)
                 self._pending_crypto_risk.discard(chat_id)
                 v_s = f"{val:.0f}" if abs(val - round(val)) < 0.005 else f"{val:.2f}"
-                self.send_text(chat_id, f"✅ Сумма стопа для BTC и ETH установлена: <b>${v_s}</b>", MAIN_REPLY_KEYBOARD)
+                self.send_text(chat_id, f"✅ Сумма стопа для BTC, ETH и Золота установлена: <b>${v_s}</b>", MAIN_REPLY_KEYBOARD)
             except Exception:
                 self.send_text(chat_id, "Пример: <code>/risk_usd 50</code>", MAIN_REPLY_KEYBOARD)
             return
@@ -535,8 +533,8 @@ class ICTBotService:
                 v_s = f"{val:.0f}" if abs(val - round(val)) < 0.005 else f"{val:.2f}"
                 self.send_text(
                     chat_id,
-                    f"✅ <b>Риск (стоп) для BTC и ETH установлен: ${v_s}</b>\n"
-                    f"В каждом сигнале по Биткоину и Эфиру бот будет считать точное количество монет ровно под стоп <b>${v_s}</b>.",
+                    f"✅ <b>Риск (стоп) для BTC, ETH и Золота установлен: ${v_s}</b>\n"
+                    f"В каждом сигнале и при открытии сделки на BingX бот будет считать точный объём ровно под стоп <b>${v_s}</b>.",
                     MAIN_REPLY_KEYBOARD,
                 )
                 return
@@ -777,12 +775,12 @@ class ICTBotService:
             if chat_id:
                 self._pending_crypto_risk.discard(chat_id)
             v_s = f"{v:.0f}" if abs(v - round(v)) < 0.005 else f"{v:.2f}"
-            ack = f"Стоп BTC/ETH: ${v_s}"
+            ack = f"Стоп: ${v_s}"
             if chat_id:
                 self.send_text(
                     chat_id,
-                    f"✅ <b>Риск (стоп) для BTC и ETH обновлён: ${v_s}</b>\n"
-                    f"Теперь в каждом сигнале по Биткоину и Эфиру бот посчитает, сколько именно монет КУПИТЬ / ПРОДАТЬ под стоп <b>${v_s}</b>.",
+                    f"✅ <b>Риск (стоп) для BTC, ETH и Золота обновлён: ${v_s}</b>\n"
+                    f"Теперь в каждом сигнале и при входе на BingX бот посчитает точный объём ровно под стоп <b>${v_s}</b>.",
                     MAIN_REPLY_KEYBOARD,
                 )
         elif data.startswith("risk:"):

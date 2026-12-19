@@ -22,6 +22,8 @@ from bingx_trader import (
     format_order_plan_html,
     format_status_html as format_bingx_status_html,
     get_configured_leverage,
+    is_auto_be_enabled,
+    manage_open_bingx_trades,
     prepare_order_plan,
 )
 from chart_renderer import render_ict_chart
@@ -45,6 +47,7 @@ from profit_protection import (
     init_db,
     mark_bingx_signal_executed,
     register_new_signal,
+    save_bingx_managed_trade,
     save_pending_bingx_signal,
 )
 
@@ -272,6 +275,15 @@ class ICTBotService:
                     else:
                         self.log(f"Ночной тихий режим: пропущен новый вход по {sig.asset}.")
 
+            # 4. 24/7 Авто-БУ и очистка ордеров для сделок, открытых кнопкой на BingX
+            try:
+                for bx_msg in manage_open_bingx_trades():
+                    self.log("[BingX Auto-BE] Обновление сделки")
+                    if has_subs:
+                        self.broadcast_text(bx_msg)
+            except Exception as e:
+                self.log(f"Ошибка BingX Auto-BE: {e}")
+
     def _scan_loop(self) -> None:
         while not self._stop_event.is_set():
             try:
@@ -295,10 +307,13 @@ class ICTBotService:
         sens = "Строгий A+ (обязательный свежий/близкий FVG на всех входах)" if cfg.get("signal_sensitivity") == "strict" else "Стандарт Гибрид (Река H1 + M15 Type1 с FVG + щиты SMT/FVG)"
         c_risk = float(cfg.get("crypto_risk_usd", 30.0))
         c_risk_s = f"{c_risk:.0f}" if abs(c_risk - round(c_risk)) < 0.005 else f"{c_risk:.2f}"
+        auto_be_on = is_auto_be_enabled()
+        auto_be_txt = "ВКЛ ✅ (TP1→БУ, TP2→TP1, очистка)" if auto_be_on else "ВЫКЛ (вручную)"
         txt = (
             f"⚙️ <b>НАСТРОЙКИ ГИБРИД-БОТА</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
             f"💵 <b>Стоп/риск BTC и ETH:</b> <code>${c_risk_s}</code> <i>(всегда полная сумма, без снижения)</i>\n"
+            f"🛡 <b>Авто-БУ BingX:</b> {auto_be_txt}\n"
             f"🥇 <b>Депозит Золото (MT5):</b> <code>${cfg['gold_deposit_usd']:.0f}</code> (риск <code>{cfg['risk_percent']}%</code>)\n"
             f"🕒 <b>Режим сигналов:</b> {q_txt}\n"
             f"🎚 <b>Фильтр:</b> {sens}\n"
@@ -327,6 +342,12 @@ class ICTBotService:
                 [
                     {"text": "⚖️ Стандарт Гибрид", "callback_data": "sens:normal"},
                     {"text": "💎 Строгий A+", "callback_data": "sens:strict"},
+                ],
+                [
+                    {
+                        "text": f"🛡 Авто-БУ BingX: {'ВКЛ ✅' if auto_be_on else 'ВЫКЛ ❌'} (нажмите, чтобы переключить)",
+                        "callback_data": "bx_autobe:toggle",
+                    }
                 ],
             ]
         }
@@ -737,10 +758,19 @@ class ICTBotService:
                     res = execute_order_plan(plan)
                     if res.ok:
                         mark_bingx_signal_executed(sid, res.entry_order_id or "DONE")
+                        if res.managed_trade is not None:
+                            save_bingx_managed_trade(res.managed_trade)
                         ack = "Сделка открыта!"
                     else:
                         ack = "Ошибка ордера"
                     self.send_text(chat_id, res.message_html, MAIN_REPLY_KEYBOARD)
+        elif data == "bx_autobe:toggle":
+            new_val = not is_auto_be_enabled()
+            update_setting("bingx_auto_be", new_val)
+            ack = "Авто-БУ ВКЛ" if new_val else "Авто-БУ ВЫКЛ"
+            if chat_id:
+                t, kb = self._build_settings_markup()
+                self.send_text(chat_id, f"✅ <b>{ack}</b>\n\n{t}", reply_markup=kb)
         elif data.startswith("crisk:"):
             v = max(1.0, float(data.split(":")[1]))
             update_setting("crypto_risk_usd", v)

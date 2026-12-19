@@ -138,6 +138,33 @@ def init_db() -> None:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS bingx_managed_trades (
+                    signal_id TEXT PRIMARY KEY,
+                    asset TEXT NOT NULL,
+                    symbol TEXT NOT NULL,
+                    display_name TEXT NOT NULL,
+                    direction INTEGER NOT NULL,
+                    position_mode TEXT NOT NULL,
+                    position_side TEXT NOT NULL,
+                    entry_price REAL NOT NULL,
+                    initial_qty REAL NOT NULL,
+                    current_sl REAL NOT NULL,
+                    sl_order_id TEXT,
+                    tp1 REAL NOT NULL,
+                    tp2 REAL NOT NULL,
+                    tp3 REAL NOT NULL,
+                    tp1_order_id TEXT,
+                    tp2_order_id TEXT,
+                    tp3_order_id TEXT,
+                    price_precision INTEGER NOT NULL,
+                    qty_precision INTEGER NOT NULL,
+                    stage TEXT NOT NULL,
+                    created_ts REAL NOT NULL
+                )
+                """
+            )
             conn.commit()
         finally:
             conn.close()
@@ -499,6 +526,77 @@ def mark_bingx_signal_executed(signal_id: str, order_id: str) -> None:
                 "UPDATE pending_bingx_signals SET executed_order_id = ? WHERE signal_id = ?",
                 (str(order_id or "DONE"), signal_id),
             )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def save_bingx_managed_trade(tr) -> None:
+    init_db()
+    with _DB_LOCK:
+        conn = sqlite3.connect(DB_PATH)
+        try:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO bingx_managed_trades
+                (signal_id, asset, symbol, display_name, direction, position_mode, position_side,
+                 entry_price, initial_qty, current_sl, sl_order_id, tp1, tp2, tp3,
+                 tp1_order_id, tp2_order_id, tp3_order_id, price_precision, qty_precision, stage, created_ts)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    tr.signal_id, tr.asset, tr.symbol, tr.display_name, int(tr.direction),
+                    tr.position_mode, tr.position_side, float(tr.entry_price), float(tr.initial_qty),
+                    float(tr.current_sl), tr.sl_order_id or "", float(tr.tp1), float(tr.tp2), float(tr.tp3),
+                    tr.tp1_order_id or "", tr.tp2_order_id or "", tr.tp3_order_id or "",
+                    int(tr.price_precision), int(tr.qty_precision), tr.stage, float(tr.created_ts),
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_bingx_managed_trades() -> List:
+    from bingx_trader import ManagedBingXTrade
+
+    init_db()
+    with _DB_LOCK:
+        conn = sqlite3.connect(DB_PATH)
+        try:
+            rows = conn.execute(
+                """
+                SELECT signal_id, asset, symbol, display_name, direction, position_mode, position_side,
+                       entry_price, initial_qty, current_sl, sl_order_id, tp1, tp2, tp3,
+                       tp1_order_id, tp2_order_id, tp3_order_id, price_precision, qty_precision, stage, created_ts
+                FROM bingx_managed_trades ORDER BY created_ts DESC
+                """
+            ).fetchall()
+            return [ManagedBingXTrade(*r) for r in rows]
+        finally:
+            conn.close()
+
+
+def update_bingx_managed_trade_sl(signal_id: str, new_sl: float, new_sl_order_id: str, new_stage: str) -> None:
+    init_db()
+    with _DB_LOCK:
+        conn = sqlite3.connect(DB_PATH)
+        try:
+            conn.execute(
+                "UPDATE bingx_managed_trades SET current_sl = ?, sl_order_id = ?, stage = ? WHERE signal_id = ?",
+                (float(new_sl), str(new_sl_order_id), str(new_stage), signal_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def delete_bingx_managed_trade(signal_id: str) -> None:
+    init_db()
+    with _DB_LOCK:
+        conn = sqlite3.connect(DB_PATH)
+        try:
+            conn.execute("DELETE FROM bingx_managed_trades WHERE signal_id = ?", (signal_id,))
             conn.commit()
         finally:
             conn.close()

@@ -110,12 +110,41 @@ class OrderPlan:
 
 
 @dataclass
+class ManagedBingXTrade:
+    signal_id: str
+    asset: str
+    symbol: str
+    display_name: str
+    direction: int
+    position_mode: str          # "HEDGE" или "ONEWAY"
+    position_side: str          # "LONG", "SHORT" или "BOTH"
+    entry_price: float
+    initial_qty: float
+    current_sl: float
+    sl_order_id: str
+    tp1: float
+    tp2: float
+    tp3: float
+    tp1_order_id: str
+    tp2_order_id: str
+    tp3_order_id: str
+    price_precision: int
+    qty_precision: int
+    stage: str                  # "OPEN", "TP1_BE", "TP2_TRAIL"
+    created_ts: float
+
+
+@dataclass
 class ExecutionResult:
     ok: bool
     message_html: str
     entry_order_id: str = ""
     sl_ok: bool = False
     tps_ok: int = 0
+    managed_trade: Optional[ManagedBingXTrade] = None
+
+
+_WARN_COOLDOWN: Dict[str, float] = {}
 
 
 def _env_key() -> str:
@@ -153,6 +182,10 @@ def get_configured_leverage() -> int:
     if env_lev.isdigit():
         return max(1, min(100, int(env_lev)))
     return 20
+
+
+def is_auto_be_enabled() -> bool:
+    return bool(load_settings().get("bingx_auto_be", True))
 
 
 def get_configured_margin_mode() -> str:
@@ -312,6 +345,34 @@ def get_open_positions(symbol: Optional[str] = None) -> List[Dict[str, Any]]:
         raise RuntimeError(f"Ошибка позиций BingX: {payload}")
     rows = payload.get("data") or []
     return [r for r in rows if abs(float(r.get("positionAmt", 0) or 0)) > 0]
+
+
+def get_open_orders(symbol: str) -> List[Dict[str, Any]]:
+    payload = _api_request("GET", "/openApi/swap/v2/trade/openOrders", {"symbol": symbol}, signed=True)
+    if payload.get("code") != 0:
+        raise RuntimeError(f"Ошибка списка ордеров BingX: {payload}")
+    data = payload.get("data")
+    if isinstance(data, dict):
+        orders = data.get("orders") or []
+        return orders if isinstance(orders, list) else []
+    if isinstance(data, list):
+        return data
+    return []
+
+
+def cancel_order(symbol: str, order_id: str) -> bool:
+    if not order_id:
+        return False
+    try:
+        res = _api_request(
+            "DELETE",
+            "/openApi/swap/v2/trade/order",
+            {"symbol": symbol, "orderId": str(order_id)},
+            signed=True,
+        )
+        return res.get("code") == 0
+    except Exception:
+        return False
 
 
 def ensure_margin_and_leverage(symbol: str, margin_mode: str, leverage: int, is_hedge: bool, direction: int = 1) -> None:
@@ -555,6 +616,11 @@ def format_order_plan_html(plan: OrderPlan) -> str:
         for s in plan.tp_slices
     )
     warn_block = f"\n\n{plan.warning_ru}" if plan.warning_ru else ""
+    auto_be_note = (
+        "🛡 <i>Авто-БУ включён: после TP1 бот сам перенесёт стоп в БУ (+0.08%), после TP2 — на TP1, после закрытия очистит хвосты.</i>"
+        if is_auto_be_enabled()
+        else "<i>Авто-БУ выключен — трейлинг и перевод в БУ вы ведёте вручную в приложении BingX.</i>"
+    )
     return (
         f"🧾 <b>ПОДТВЕРЖДЕНИЕ ВХОДА НА BINGX</b>\n"
         f"Режим: <b>{mode_lbl}</b>  |  Позиции: <b>{plan.position_mode}</b>\n"
@@ -570,7 +636,7 @@ def format_order_plan_html(plan: OrderPlan) -> str:
         f"🛑 <b>Стоп-лосс (MARKET):</b> <code>{p_fn(plan.fut_sl)}</code> (на 100%)\n"
         f"🎯 <b>Тейк-профиты (LIMIT):</b>\n{tp_lines}"
         f"{warn_block}\n\n"
-        f"<i>Трейлинг и перевод в БУ вы ведёте вручную в приложении BingX.</i>"
+        f"{auto_be_note}"
     )
 
 
@@ -616,6 +682,7 @@ def execute_order_plan(plan: OrderPlan) -> ExecutionResult:
         # 3. Стоп-лосс STOP_MARKET на 100% открытого объёма
         sl_ok = False
         sl_err = ""
+        sl_order_id = ""
         for wt in ("MARK_PRICE", "CONTRACT_PRICE"):
             sl_params: Dict[str, Any] = {
                 "symbol": symbol,
@@ -632,6 +699,8 @@ def execute_order_plan(plan: OrderPlan) -> ExecutionResult:
                 sl_res = _api_request("POST", "/openApi/swap/v2/trade/order", sl_params, signed=True)
                 if sl_res.get("code") == 0:
                     sl_ok = True
+                    sl_od = (sl_res.get("data") or {}).get("order") or {}
+                    sl_order_id = str(sl_od.get("orderId", ""))
                     break
                 sl_err = str(sl_res)
             except Exception as e:
@@ -640,6 +709,8 @@ def execute_order_plan(plan: OrderPlan) -> ExecutionResult:
         # 4. Частичные тейки (LIMIT GTC — низкая комиссия и видны прямо на графике BingX)
         tp_reports: List[str] = []
         tps_ok = 0
+        tp_ids: Dict[str, str] = {"TP1": "", "TP2": "", "TP3": ""}
+        tp_prices: Dict[str, float] = {}
         # Пересчитываем доли под фактический filled_qty, если был небольшой разброс округления
         tp_slices = split_take_profit_qtys(
             filled_qty,
@@ -653,6 +724,7 @@ def execute_order_plan(plan: OrderPlan) -> ExecutionResult:
         ) if len(plan.tp_slices) == 3 and abs(filled_qty - plan.total_qty) > 10 ** (-plan.qty_precision) else plan.tp_slices
 
         for slc in tp_slices:
+            tp_prices[slc.label] = slc.price
             tp_params: Dict[str, Any] = {
                 "symbol": symbol,
                 "side": close_side,
@@ -668,6 +740,8 @@ def execute_order_plan(plan: OrderPlan) -> ExecutionResult:
                 tr = _api_request("POST", "/openApi/swap/v2/trade/order", tp_params, signed=True)
                 if tr.get("code") == 0:
                     tps_ok += 1
+                    t_od = (tr.get("data") or {}).get("order") or {}
+                    tp_ids[slc.label] = str(t_od.get("orderId", ""))
                     tp_reports.append(
                         f"  ✅ {slc.label}: <code>{_fmt_prec(slc.price, plan.price_precision)}</code> ({_fmt_qty(slc.qty, plan.qty_precision)})"
                     )
@@ -676,11 +750,45 @@ def execute_order_plan(plan: OrderPlan) -> ExecutionResult:
             except Exception as e:
                 tp_reports.append(f"  ⚠️ {slc.label}: ошибка — <code>{html.escape(str(e))}</code>")
 
+        # Определяем целевые цены TP1/TP2/TP3 для автосопровождения
+        p_tp1 = tp_prices.get("TP1", tp_slices[0].price if tp_slices else avg_price)
+        p_tp2 = tp_prices.get("TP2", tp_slices[1].price if len(tp_slices) >= 2 else p_tp1)
+        p_tp3 = tp_prices.get("TP3", tp_slices[-1].price if tp_slices else p_tp2)
+
+        managed = ManagedBingXTrade(
+            signal_id=plan.signal_id,
+            asset=plan.asset,
+            symbol=symbol,
+            display_name=plan.display_name,
+            direction=plan.direction,
+            position_mode=plan.position_mode,
+            position_side=pos_side,
+            entry_price=avg_price,
+            initial_qty=filled_qty,
+            current_sl=plan.fut_sl,
+            sl_order_id=sl_order_id,
+            tp1=p_tp1,
+            tp2=p_tp2,
+            tp3=p_tp3,
+            tp1_order_id=tp_ids["TP1"],
+            tp2_order_id=tp_ids["TP2"],
+            tp3_order_id=tp_ids["TP3"],
+            price_precision=plan.price_precision,
+            qty_precision=plan.qty_precision,
+            stage="OPEN",
+            created_ts=time.time(),
+        )
+
         mode_lbl = "🧪 ДЕМО (VST)" if plan.is_test_mode else "💰 РЕАЛ (USDT)"
         sl_line = (
             f"🛑 <b>Стоп-лосс выставлен:</b> <code>{_fmt_prec(plan.fut_sl, plan.price_precision)}</code>"
             if sl_ok
             else f"🚨 <b>ВНИМАНИЕ! СТОП НЕ ВЫСТАВИЛСЯ — ПОСТАВЬТЕ ВРУЧНУЮ ({_fmt_prec(plan.fut_sl, plan.price_precision)})!</b>\n<code>{html.escape(sl_err)}</code>"
+        )
+        be_footer = (
+            "🛡 <i>Авто-БУ включён: бот сам переведёт стоп в БУ после TP1, на TP1 после TP2 и очистит ордера после закрытия.</i>"
+            if is_auto_be_enabled()
+            else "<i>Авто-БУ выключен — трейлинг и перевод в БУ вы ведёте вручную в приложении BingX.</i>"
         )
         msg = (
             f"🚀 <b>СДЕЛКА ОТКРЫТА НА BINGX ({mode_lbl})!</b>\n"
@@ -691,13 +799,197 @@ def execute_order_plan(plan: OrderPlan) -> ExecutionResult:
             f"• Маржа / плечо: <b>{plan.margin_mode} {plan.leverage}x</b>\n"
             f"{sl_line}\n"
             f"🎯 <b>Тейк-профиты:</b>\n" + "\n".join(tp_reports) + "\n\n"
-            f"<i>Трейлинг и перевод в БУ вы ведёте вручную в приложении BingX.</i>"
+            f"{be_footer}"
         )
-        return ExecutionResult(ok=True, message_html=msg, entry_order_id=entry_id, sl_ok=sl_ok, tps_ok=tps_ok)
+        return ExecutionResult(ok=True, message_html=msg, entry_order_id=entry_id, sl_ok=sl_ok, tps_ok=tps_ok, managed_trade=managed)
     except Exception as e:
         return ExecutionResult(ok=False, message_html=f"❌ Ошибка при отправке ордера: <code>{html.escape(str(e))}</code>")
     finally:
         _EXEC_LOCK.release()
+
+
+def _place_stop_market_safe(
+    symbol: str,
+    close_side: str,
+    pos_side: str,
+    is_hedge: bool,
+    qty: float,
+    stop_price: float,
+    price_precision: int,
+    qty_precision: int,
+) -> Tuple[bool, str, str]:
+    """Выставляет новый STOP_MARKET. Возвращает (ok, order_id, error_str)."""
+    last_err = ""
+    for wt in ("MARK_PRICE", "CONTRACT_PRICE"):
+        params: Dict[str, Any] = {
+            "symbol": symbol,
+            "side": close_side,
+            "positionSide": pos_side,
+            "type": "STOP_MARKET",
+            "quantity": _fmt_qty(qty, qty_precision),
+            "stopPrice": _fmt_prec(stop_price, price_precision),
+            "workingType": wt,
+        }
+        if not is_hedge:
+            params["reduceOnly"] = "true"
+        try:
+            res = _api_request("POST", "/openApi/swap/v2/trade/order", params, signed=True)
+            if res.get("code") == 0:
+                od = (res.get("data") or {}).get("order") or {}
+                return True, str(od.get("orderId", "")), ""
+            last_err = str(res)
+        except Exception as e:
+            last_err = str(e)
+    return False, "", last_err
+
+
+def manage_open_bingx_trades() -> List[str]:
+    """
+    24/7 автосопровождение сделок, открытых кнопкой бота на BingX:
+    1) Если позиция полностью закрыта — отменяет ТОЛЬКО оставшиеся ордера бота (SL/TP), не трогая ручные!
+    2) При включённом Авто-БУ:
+       - после взятия TP1 -> ставит новый STOP_MARKET в БУ (+0.08% буфер на комиссию), затем удаляет старый стоп;
+       - после взятия TP2 -> ставит новый STOP_MARKET на уровень TP1, затем удаляет старый стоп.
+    """
+    if not is_configured():
+        return []
+
+    from profit_protection import (
+        delete_bingx_managed_trade,
+        get_bingx_managed_trades,
+        update_bingx_managed_trade_sl,
+    )
+
+    trades = get_bingx_managed_trades()
+    if not trades:
+        return []
+
+    auto_be = is_auto_be_enabled()
+    notifications: List[str] = []
+
+    for tr in trades:
+        try:
+            positions = get_open_positions(tr.symbol)
+            is_hedge = tr.position_mode == "HEDGE"
+            matched_pos = None
+            for p in positions:
+                amt = float(p.get("positionAmt", 0) or 0)
+                if abs(amt) <= 0:
+                    continue
+                if is_hedge:
+                    if str(p.get("positionSide", "")).upper() == tr.position_side.upper():
+                        matched_pos = p
+                        break
+                else:
+                    # В One-Way знак positionAmt соответствует направлению (+ LONG, - SHORT)
+                    if (tr.direction == 1 and amt > 0) or (tr.direction == -1 and amt < 0):
+                        matched_pos = p
+                        break
+
+            open_orders = get_open_orders(tr.symbol)
+            open_ids = {str(o.get("orderId", "")) for o in open_orders if o.get("orderId") is not None}
+
+            # 1. Позиция полностью закрыта (TP3, стоп или закрыли руками) -> чистим ТОЛЬКО наши висячие ордера!
+            if matched_pos is None:
+                # Даём 10 сек буфера сразу после открытия (на случай задержки API сразу после входа)
+                if (time.time() - tr.created_ts) < 10.0:
+                    continue
+                tracked_ids = [oid for oid in (tr.sl_order_id, tr.tp1_order_id, tr.tp2_order_id, tr.tp3_order_id) if oid]
+                cancelled = 0
+                for oid in tracked_ids:
+                    if oid in open_ids and cancel_order(tr.symbol, oid):
+                        cancelled += 1
+                delete_bingx_managed_trade(tr.signal_id)
+                _WARN_COOLDOWN.pop(tr.signal_id, None)
+                extra = f" Отменено оставшихся ордеров бота: <code>{cancelled}</code>." if cancelled > 0 else " Лишних ордеров в стакане нет."
+                notifications.append(
+                    f"🧹 <b>BINGX: позиция закрыта — {tr.symbol} ({'LONG' if tr.direction == 1 else 'SHORT'})</b>\n"
+                    f"• {extra}"
+                )
+                continue
+
+            if not auto_be:
+                continue
+
+            rem_qty = _floor_dec(abs(float(matched_pos.get("positionAmt", 0) or 0)), tr.qty_precision)
+            if rem_qty <= 0:
+                continue
+
+            live_fut = get_live_futures_price(tr.symbol)
+            d = tr.direction
+            close_side = "SELL" if d == 1 else "BUY"
+
+            tp1_filled = bool(tr.tp1_order_id) and (tr.tp1_order_id not in open_ids) and (rem_qty < tr.initial_qty * 0.90)
+            tp2_filled = bool(tr.tp2_order_id) and (tr.tp2_order_id not in open_ids) and (rem_qty < tr.initial_qty * 0.60)
+            tp1_price_hit = (live_fut - tr.tp1) * d >= 0
+            tp2_price_hit = (live_fut - tr.tp2) * d >= 0
+
+            target_stage = ""
+            target_sl = 0.0
+            stage_title = ""
+
+            # 2. Проверяем TP2 -> перенос стопа на уровень TP1
+            if tr.stage in ("OPEN", "TP1_BE") and (tp2_filled or tp2_price_hit) and tr.tp2 != tr.tp1:
+                cand_sl = round(tr.tp1, tr.price_precision)
+                if (live_fut - cand_sl) * d > 0 and (cand_sl - tr.current_sl) * d > 0:
+                    target_stage = "TP2_TRAIL"
+                    target_sl = cand_sl
+                    stage_title = "💰 TP2 ВЗЯТ → СТОП ПЕРЕНЕСЁН НА TP1"
+
+            # 3. Проверяем TP1 -> перенос стопа в безубыток (+0.08% на комиссию)
+            if not target_stage and tr.stage == "OPEN" and (tp1_filled or tp1_price_hit):
+                be_with_fee = round(tr.entry_price * (1.0 + d * 0.0008), tr.price_precision)
+                plain_be = round(tr.entry_price, tr.price_precision)
+                if (live_fut - be_with_fee) * d > 0 and (be_with_fee - tr.current_sl) * d > 0:
+                    target_stage = "TP1_BE"
+                    target_sl = be_with_fee
+                    stage_title = "🛡 TP1 ВЗЯТ → СТОП ПЕРЕВЕДЁН В БУ (+0.08%)"
+                elif (live_fut - plain_be) * d > 0 and (plain_be - tr.current_sl) * d > 0:
+                    target_stage = "TP1_BE"
+                    target_sl = plain_be
+                    stage_title = "🛡 TP1 ВЗЯТ → СТОП ПЕРЕВЕДЁН В БУ"
+
+            if not target_stage:
+                continue
+
+            # БЕЗОПАСНЫЙ ПОРЯДОК: сначала ставим НОВЫЙ стоп, и ТОЛЬКО после успеха отменяем старый!
+            ok_sl, new_sl_id, sl_err = _place_stop_market_safe(
+                symbol=tr.symbol,
+                close_side=close_side,
+                pos_side=tr.position_side,
+                is_hedge=is_hedge,
+                qty=rem_qty,
+                stop_price=target_sl,
+                price_precision=tr.price_precision,
+                qty_precision=tr.qty_precision,
+            )
+            if ok_sl:
+                old_sl_id = tr.sl_order_id
+                if old_sl_id and old_sl_id != new_sl_id:
+                    cancel_order(tr.symbol, old_sl_id)
+                update_bingx_managed_trade_sl(tr.signal_id, target_sl, new_sl_id, target_stage)
+                _WARN_COOLDOWN.pop(tr.signal_id, None)
+                notifications.append(
+                    f"{stage_title} — <b>{tr.symbol}</b>\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"• Новый стоп (STOP_MARKET): <code>{_fmt_prec(target_sl, tr.price_precision)}</code>\n"
+                    f"• Оставшийся объём: <code>{_fmt_qty(rem_qty, tr.qty_precision)}</code>\n"
+                    f"• Старый стоп автоматически снят."
+                )
+            else:
+                # Старый стоп НЕ трогаем — позиция остаётся под защитой!
+                last_w = _WARN_COOLDOWN.get(tr.signal_id, 0.0)
+                if (time.time() - last_w) > 600:
+                    _WARN_COOLDOWN[tr.signal_id] = time.time()
+                    notifications.append(
+                        f"⚠️ <b>BINGX Авто-БУ ({tr.symbol}):</b> не удалось переставить стоп на <code>{_fmt_prec(target_sl, tr.price_precision)}</code>.\n"
+                        f"• <b>Старый стоп оставлен на месте</b> (позиция защищена).\n"
+                        f"• Причина: <code>{html.escape(sl_err[:200])}</code>"
+                    )
+        except Exception:
+            continue
+
+    return notifications
 
 
 def format_status_html() -> str:
@@ -726,6 +1018,9 @@ def format_status_html() -> str:
             ep = p.get("avgPrice", "?")
             pos_lines.append(f"  • <b>{p.get('symbol')}</b> [{side}] qty <code>{amt}</code> @ <code>{ep}</code> (PnL <b>{pnl:+.2f}</b>)")
         pos_block = "\n".join(pos_lines) if pos_lines else "  <i>Открытых позиций сейчас нет.</i>"
+        auto_be_lbl = "ВКЛ ✅ (TP1→БУ, TP2→TP1, автоочистка)" if is_auto_be_enabled() else "ВЫКЛ (вручную)"
+        from profit_protection import get_bingx_managed_trades
+        managed_cnt = len(get_bingx_managed_trades())
         return (
             f"🔌 <b>СТАТУС BINGX: подключён ✅</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
@@ -733,6 +1028,7 @@ def format_status_html() -> str:
             f"• Баланс / доступно: <b>{eq:.2f} {asset_name}</b> / <code>{avail:.2f}</code>\n"
             f"• Режим позиций: <b>{pos_mode}</b>\n"
             f"• Маржа / плечо: <b>{get_configured_margin_mode()} {get_configured_leverage()}x</b>\n"
+            f"• Авто-БУ и очистка: <b>{auto_be_lbl}</b> (под контролем: {managed_cnt})\n"
             f"• Пары: <code>BTC-USDT</code>, <code>ETH-USDT</code>, <code>NCCOGOLD2USD-USDT</code>\n\n"
             f"<b>Открытые позиции:</b>\n{pos_block}"
         )

@@ -29,6 +29,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "risk_percent": 1.0,
     "bingx_leverage": 20,
     "bingx_margin_mode": "ISOLATED",
+    "bingx_auto_be": True,
     # Активные часы для новых входов (по часовому поясу трейдера UTC+3; ведение сделок и алерты — 24/7)
     "quiet_mode_enabled": True,
     "active_hour_start": 8,

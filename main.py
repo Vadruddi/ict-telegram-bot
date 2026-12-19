@@ -63,6 +63,11 @@ def _apply_cloud_env() -> None:
     bx_margin = os.environ.get("BINGX_MARGIN_MODE", "").strip().upper()
     if bx_margin in ("ISOLATED", "CROSSED"):
         update_setting("bingx_margin_mode", bx_margin)
+    bx_autobe = os.environ.get("BINGX_AUTO_BE", "").strip().lower()
+    if bx_autobe in ("0", "false", "no", "off"):
+        update_setting("bingx_auto_be", False)
+    elif bx_autobe in ("1", "true", "yes", "on"):
+        update_setting("bingx_auto_be", True)
 
 
 def _start_health_server(svc: ICTBotService, port: int) -> Optional[http.server.ThreadingHTTPServer]:

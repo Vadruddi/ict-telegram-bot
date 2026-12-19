@@ -103,7 +103,10 @@ class OrderPlan:
     risk_usd_actual: float = 0.0
     price_precision: int = 2
     qty_precision: int = 4
+    min_qty: float = 0.0001
+    min_usdt: float = 2.0
     stop_dist_pct: float = 0.0
+    avail_margin_usd: Optional[float] = None
 
 
 @dataclass
@@ -141,19 +144,23 @@ def get_mode_label() -> str:
 
 
 def get_configured_leverage() -> int:
+    # Читаем из settings.json (туда на старте записывается BINGX_LEVERAGE из Render,
+    # а затем команда /leverage в Telegram может менять значение на лету!)
+    cfg = load_settings()
+    if "bingx_leverage" in cfg and cfg["bingx_leverage"] is not None:
+        return max(1, min(100, int(cfg["bingx_leverage"])))
     env_lev = os.environ.get("BINGX_LEVERAGE", "").strip()
     if env_lev.isdigit():
         return max(1, min(100, int(env_lev)))
-    cfg_lev = int(load_settings().get("bingx_leverage", 20))
-    return max(1, min(100, cfg_lev))
+    return 20
 
 
 def get_configured_margin_mode() -> str:
+    cfg_m = str(load_settings().get("bingx_margin_mode", "")).upper()
+    if cfg_m in ("ISOLATED", "CROSSED"):
+        return cfg_m
     raw = os.environ.get("BINGX_MARGIN_MODE", "").strip().upper()
-    if raw in ("ISOLATED", "CROSSED"):
-        return raw
-    cfg_m = str(load_settings().get("bingx_margin_mode", "ISOLATED")).upper()
-    return cfg_m if cfg_m in ("ISOLATED", "CROSSED") else "ISOLATED"
+    return raw if raw in ("ISOLATED", "CROSSED") else "ISOLATED"
 
 
 def _floor_dec(val: float, decimals: int) -> float:
@@ -198,6 +205,7 @@ def _api_request(
         key, secret = _env_key(), _env_secret()
         if not key or not secret:
             raise RuntimeError("Не заданы BINGX_API_KEY / BINGX_API_SECRET в Render Environment.")
+        p["recvWindow"] = 5000
         p["timestamp"] = int(time.time() * 1000)
         qs = _sign_params(p, secret)
         headers["X-BX-APIKEY"] = key
@@ -280,7 +288,21 @@ def get_balance() -> Dict[str, Any]:
     payload = _api_request("GET", "/openApi/swap/v2/user/balance", signed=True)
     if payload.get("code") != 0:
         raise RuntimeError(f"Ошибка баланса BingX: {payload}")
-    return payload.get("data", {}).get("balance", {}) or {}
+    data = payload.get("data")
+    if isinstance(data, dict):
+        bal = data.get("balance", data)
+        if isinstance(bal, list):
+            for row in bal:
+                if str(row.get("asset", "")).upper() in ("USDT", "VST"):
+                    return row
+            return bal[0] if bal else {}
+        return bal if isinstance(bal, dict) else {}
+    if isinstance(data, list):
+        for row in data:
+            if str(row.get("asset", "")).upper() in ("USDT", "VST"):
+                return row
+        return data[0] if data else {}
+    return {}
 
 
 def get_open_positions(symbol: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -292,7 +314,7 @@ def get_open_positions(symbol: Optional[str] = None) -> List[Dict[str, Any]]:
     return [r for r in rows if abs(float(r.get("positionAmt", 0) or 0)) > 0]
 
 
-def ensure_margin_and_leverage(symbol: str, margin_mode: str, leverage: int, is_hedge: bool) -> None:
+def ensure_margin_and_leverage(symbol: str, margin_mode: str, leverage: int, is_hedge: bool, direction: int = 1) -> None:
     # 1. Тип маржи (ISOLATED / CROSSED). Игнорируем «уже установлено»
     m_res = _api_request(
         "POST",
@@ -308,19 +330,19 @@ def ensure_margin_and_leverage(symbol: str, margin_mode: str, leverage: int, is_
             if "position" not in msg and "open" not in msg:
                 raise RuntimeError(f"Ошибка установки маржи {margin_mode}: {m_res}")
 
-    # 2. Плечо
-    sides = ("LONG", "SHORT") if is_hedge else ("BOTH",)
-    for s in sides:
-        l_res = _api_request(
-            "POST",
-            "/openApi/swap/v2/trade/leverage",
-            {"symbol": symbol, "side": s, "leverage": int(leverage)},
-            signed=True,
-        )
-        if l_res.get("code") != 0:
-            msg = str(l_res.get("msg", "")).lower()
-            if "no need" not in msg and "same" not in msg and "already" not in msg:
-                raise RuntimeError(f"Ошибка установки плеча {leverage}x ({s}): {l_res}")
+    # 2. Плечо — в Hedge-режиме ставим ТОЛЬКО на ту сторону (LONG или SHORT), которую открываем,
+    #    чтобы не задевать встречную открытую позицию!
+    target_side = ("LONG" if direction == 1 else "SHORT") if is_hedge else "BOTH"
+    l_res = _api_request(
+        "POST",
+        "/openApi/swap/v2/trade/leverage",
+        {"symbol": symbol, "side": target_side, "leverage": int(leverage)},
+        signed=True,
+    )
+    if l_res.get("code") != 0:
+        msg = str(l_res.get("msg", "")).lower()
+        if "no need" not in msg and "same" not in msg and "already" not in msg:
+            raise RuntimeError(f"Ошибка установки плеча {leverage}x ({target_side}): {l_res}")
 
 
 def split_take_profit_qtys(
@@ -472,11 +494,23 @@ def prepare_order_plan(rec: PendingSignalRecord) -> OrderPlan:
     if margin_mode == "ISOLATED" and leverage >= 40:
         warnings.append(f"⚠️ Высокое плечо {leverage}x (ISOLATED): ликвидация рядом (~{est_liq_pct:.2f}%). Безопаснее 20x.")
 
-    # Проверка открытых позиций на этом символе
+    # Проверка открытых позиций и свободной маржи на фьючерсном счёте
     try:
         open_pos = get_open_positions(symbol)
         if open_pos:
             warnings.append(f"⚠️ На {symbol} уже есть открытая позиция ({len(open_pos)} шт.) на BingX.")
+    except Exception:
+        pass
+
+    avail_margin: Optional[float] = None
+    try:
+        bal = get_balance()
+        if bal and bal.get("availableMargin") is not None:
+            avail_margin = float(bal.get("availableMargin") or 0.0)
+            if avail_margin < margin_usd * 1.03:
+                warnings.append(
+                    f"⚠️ На фьючерсном счёте доступно <b>${avail_margin:.2f}</b>, а под этот вход нужно ~<b>${margin_usd:.2f}</b> маржи!"
+                )
     except Exception:
         pass
 
@@ -502,7 +536,10 @@ def prepare_order_plan(rec: PendingSignalRecord) -> OrderPlan:
         risk_usd_actual=risk_actual,
         price_precision=p_prec,
         qty_precision=spec.qty_precision,
+        min_qty=spec.min_qty,
+        min_usdt=spec.min_usdt,
         stop_dist_pct=stop_dist_pct,
+        avail_margin_usd=avail_margin,
     )
 
 
@@ -549,7 +586,7 @@ def execute_order_plan(plan: OrderPlan) -> ExecutionResult:
 
         # 1. Настройка маржи и плеча
         try:
-            ensure_margin_and_leverage(symbol, plan.margin_mode, plan.leverage, is_hedge)
+            ensure_margin_and_leverage(symbol, plan.margin_mode, plan.leverage, is_hedge, direction=plan.direction)
         except Exception as e:
             return ExecutionResult(
                 ok=False,
@@ -610,8 +647,8 @@ def execute_order_plan(plan: OrderPlan) -> ExecutionResult:
             plan.tp_slices[1].price if len(plan.tp_slices) >= 2 else avg_price,
             plan.tp_slices[2].price if len(plan.tp_slices) >= 3 else avg_price,
             plan.qty_precision,
-            0.0,
-            0.0,
+            plan.min_qty,
+            plan.min_usdt,
             avg_price,
         ) if len(plan.tp_slices) == 3 and abs(filled_qty - plan.total_qty) > 10 ** (-plan.qty_precision) else plan.tp_slices
 

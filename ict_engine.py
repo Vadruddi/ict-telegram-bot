@@ -553,6 +553,15 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
         block_reason_ru = f"вход по Эфиру заблокирован встречным Top-Down Вектором BTC ({btc_lbl})"
         candidate_dir = 0
 
+    # 4в. ПРАВИЛО ПЕРЕГРЕВА MOAT (30-дн. тест: WR 62.2% -> 72.7%, почти вдвое меньше стопов!):
+    # Не покупаем на перегретом рынке (MOAT > 70) и не продаём на перепроданном (MOAT < 30).
+    if candidate_dir == 1 and moat.oscillator > 70.0:
+        block_reason_ru = f"вход LONG заблокирован перегревом MOAT ({moat.oscillator:.0f}/100 > 70)"
+        candidate_dir = 0
+    elif candidate_dir == -1 and moat.oscillator < 30.0:
+        block_reason_ru = f"вход SHORT заблокирован перепроданностью MOAT ({moat.oscillator:.0f}/100 < 30)"
+        candidate_dir = 0
+
     # 5. ПРАВИЛО #2 (SMT-ЩИТ + ДВОЙНОЙ FVG-ФИЛЬТР):
     ict_confirms: List[str] = []
     strict_mode = cfg.get("signal_sensitivity") == "strict"

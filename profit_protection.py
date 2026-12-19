@@ -519,17 +519,28 @@ def format_signal_message_html(sig: ICTTradeSignal, analysis: FullICTAnalysis) -
 
     if asset == "XAUUSD":
         pos_header = f"📦 <b>Объём ({sig.risk_percent_used}% риска):</b>"
+        stop_line = f"🛑 <b>Стоп-лосс:</b> <code>{_fmt_p(asset, sig.stop_loss)}</code>\n"
     else:
         act_ru = "КУПИТЬ" if sig.direction == 1 else "ПРОДАТЬ"
         r_str = f"{sig.risk_usd:.0f}" if abs(sig.risk_usd - round(sig.risk_usd)) < 0.005 else f"{sig.risk_usd:.2f}"
         pos_header = f"📦 <b>Сколько {act_ru} (стоп ${r_str}):</b>"
+        if sig.futures_stop_loss is not None:
+            diff_val = sig.futures_basis or 0.0
+            diff_s = f"{diff_val:+.2f}" if asset == "ETHUSDT" else f"{diff_val:+.1f}"
+            f_lbl = html.escape(sig.futures_source_label or "фьючерс")
+            stop_line = (
+                f"🛑 <b>Стоп-лосс ({f_lbl}):</b> <code>{_fmt_p(asset, sig.futures_stop_loss)}</code>  "
+                f"<i>(спот: {_fmt_p(asset, sig.stop_loss)}, разница {diff_s})</i>\n"
+            )
+        else:
+            stop_line = f"🛑 <b>Стоп-лосс (спот):</b> <code>{_fmt_p(asset, sig.stop_loss)}</code>\n"
 
     return (
         f"{emoji} <b>ГИБРИД-СИГНАЛ: {html.escape(sig.display_name)} — {sig.direction_str}</b>\n"
         f"<i>{html.escape(sig.model_name_ru)}</i>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"🎯 <b>Цена входа:</b> <code>{_fmt_p(asset, sig.entry_price)}</code>\n"
-        f"🛑 <b>Стоп-лосс:</b> <code>{_fmt_p(asset, sig.stop_loss)}</code>\n"
+        f"{stop_line}"
         f"🛡 <b>TP1 (1/3 + Стоп в БУ):</b> <code>{_fmt_p(asset, sig.tp1)}</code>\n"
         f"💰 <b>TP2 (1/3 + Стоп на TP1):</b> <code>{_fmt_p(asset, sig.tp2)}</code>\n"
         f"🏆 <b>TP3 (Финальная 1/3):</b> <code>{_fmt_p(asset, sig.tp3)}</code>  <i>(R:R = {sig.rr_ratio}:1)</i>\n"
@@ -552,9 +563,17 @@ def format_full_digest_html(analysis: FullICTAnalysis) -> str:
     fvg_m15_txt = ", ".join(f"{'▲' if z.direction == 1 else '▼'} {_fmt_p(asset, z.low)}–{_fmt_p(asset, z.high)}" for z in analysis.fvgs_m15[-3:]) or "нет свежих FVG"
     fvg_h1_txt = ", ".join(f"{'▲' if z.direction == 1 else '▼'} {_fmt_p(asset, z.low)}–{_fmt_p(asset, z.high)}" for z in analysis.fvgs_h1[-2:]) or "нет свежих FVG"
 
+    fut_line = ""
+    if asset in ("BTCUSDT", "ETHUSDT") and d.futures_price is not None and d.futures_price > 0:
+        basis = d.futures_price - d.last_price
+        diff_s = f"{basis:+.2f}" if asset == "ETHUSDT" else f"{basis:+.1f}"
+        f_lbl = html.escape(d.futures_source_label or "фьючерс")
+        fut_line = f"📈 <b>Цена ({f_lbl}):</b> <code>{_fmt_p(asset, d.futures_price)}</code>  <i>(разница со спотом: {diff_s})</i>\n"
+
     return (
         f"📊 <b>ГИБРИДНЫЙ РАЗБОР (SMT / FVG): {html.escape(d.display_name)}</b>\n"
         f"💵 <b>Цена:</b> <code>{_fmt_p(asset, d.last_price)}</code>  <i>({html.escape(d.source_label)})</i>\n"
+        f"{fut_line}"
         f"🧭 <b>Top-Down Вектор:</b> <b>{html.escape(analysis.neely_top_down_label)}</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"🌊 <b>Поток канала (H1) + MOAT:</b>\n"

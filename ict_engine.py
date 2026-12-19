@@ -113,6 +113,9 @@ class ICTTradeSignal:
     reasons_ru: List[str]
     neely_badge: str = "🟡 нейтрал"
     ict_confirmations: List[str] = field(default_factory=list)
+    futures_stop_loss: Optional[float] = None
+    futures_basis: Optional[float] = None
+    futures_source_label: str = ""
 
 
 @dataclass
@@ -672,6 +675,17 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
 
         n_badge = "🟢 тренд" if td_dir == 1 else ("🔴 тренд" if td_dir == -1 else "🟡 нейтрал")
         sig_id = f"HYB_{data.asset}_{'L' if candidate_dir == 1 else 'S'}_{int(time.time())}"
+
+        # Для BTC и ETH рассчитываем цену стоп-лосса на фьючерсах с учётом живой разницы со спотом (Золото не трогаем)
+        fut_sl: Optional[float] = None
+        fut_basis: Optional[float] = None
+        fut_src = ""
+        if data.asset in ("BTCUSDT", "ETHUSDT") and data.futures_price is not None and data.futures_price > 0:
+            raw_basis = data.futures_price - cur_p
+            fut_basis = _round_p(data.asset, raw_basis)
+            fut_sl = _round_p(data.asset, stop_loss + raw_basis)
+            fut_src = data.futures_source_label or "фьючерс"
+
         trade_signal = ICTTradeSignal(
             signal_id=sig_id,
             asset=data.asset,
@@ -694,6 +708,9 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
             reasons_ru=reasons,
             neely_badge=n_badge,
             ict_confirmations=ict_confirms,
+            futures_stop_loss=fut_sl,
+            futures_basis=fut_basis,
+            futures_source_label=fut_src,
         )
         watch_hint = "Сформирован снайперский гибридный сигнал (+ SMT/FVG)!"
     else:

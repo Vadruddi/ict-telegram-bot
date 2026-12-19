@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import requests
 
@@ -47,6 +47,8 @@ class ICTAssetData:
     smt_bars_h1: List[Bar]
     smt_bars_m15: List[Bar]
     fetched_at: float
+    futures_price: Optional[float] = None
+    futures_source_label: str = ""
 
 
 _SESSION = requests.Session()
@@ -122,6 +124,35 @@ def _fetch_binance_spot(symbol: str, interval: str, limit: int = 300) -> List[Ba
     return bars
 
 
+def _fetch_crypto_futures_price(bingx_symbol: str, binance_symbol: str) -> Tuple[Optional[float], str]:
+    """Текущая цена бессрочного фьючерса для расчёта стоп-лосса на фьючах (анализ остаётся на споте)."""
+    try:
+        r = _SESSION.get(
+            "https://open-api.bingx.com/openApi/swap/v2/quote/price",
+            params={"symbol": bingx_symbol},
+            timeout=8,
+        )
+        r.raise_for_status()
+        payload = r.json()
+        if payload.get("code") == 0 and payload.get("data") and payload["data"].get("price") is not None:
+            return float(payload["data"]["price"]), "BingX фьючерс"
+    except Exception:
+        pass
+    try:
+        r = _SESSION.get(
+            "https://fapi.binance.com/fapi/v1/ticker/price",
+            params={"symbol": binance_symbol},
+            timeout=8,
+        )
+        r.raise_for_status()
+        data = r.json()
+        if data.get("price") is not None:
+            return float(data["price"]), "Binance фьючерс"
+    except Exception:
+        pass
+    return None, ""
+
+
 def fetch_btc_with_eth_smt() -> ICTAssetData:
     cfg = load_settings()
     btc_sym = cfg.get("btc_spot_symbol", "BTC-USDT")
@@ -146,6 +177,8 @@ def fetch_btc_with_eth_smt() -> ICTAssetData:
         eth_h1 = _fetch_binance_spot("ETHUSDT", "1h", 200)
         eth_m15 = _fetch_binance_spot("ETHUSDT", "15m", 240)
         source = "Spot Reserve (BTCUSDT + SMT ETHUSDT)"
+
+    fut_price, fut_src = _fetch_crypto_futures_price(btc_sym, "BTCUSDT")
 
     comb288: Dict[int, Bar] = {b.timestamp: b for b in aggregate_bars(h1, 17280)}
     m15_288 = aggregate_bars(m15, 17280)
@@ -174,6 +207,8 @@ def fetch_btc_with_eth_smt() -> ICTAssetData:
         smt_bars_h1=eth_h1,
         smt_bars_m15=eth_m15,
         fetched_at=time.time(),
+        futures_price=round(fut_price, 1) if fut_price is not None else None,
+        futures_source_label=fut_src,
     )
 
 
@@ -202,6 +237,8 @@ def fetch_eth_with_btc_smt() -> ICTAssetData:
         btc_m15 = _fetch_binance_spot("BTCUSDT", "15m", 240)
         source = "Spot Reserve (ETHUSDT + SMT BTCUSDT)"
 
+    fut_price, fut_src = _fetch_crypto_futures_price(eth_sym, "ETHUSDT")
+
     comb288: Dict[int, Bar] = {b.timestamp: b for b in aggregate_bars(h1, 17280)}
     m15_288 = aggregate_bars(m15, 17280)
     for b in m15_288[1:]:
@@ -228,6 +265,8 @@ def fetch_eth_with_btc_smt() -> ICTAssetData:
         smt_bars_h1=btc_h1,
         smt_bars_m15=btc_m15,
         fetched_at=time.time(),
+        futures_price=round(fut_price, 2) if fut_price is not None else None,
+        futures_source_label=fut_src,
     )
 
 

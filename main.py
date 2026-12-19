@@ -17,6 +17,7 @@ import threading
 import time
 from typing import Optional
 
+from bingx_trader import is_configured as bingx_is_configured, is_test_mode as bingx_is_test_mode
 from chart_renderer import render_ict_chart
 from config import register_chat_id, update_setting
 from profit_protection import format_full_digest_html, get_active_trades
@@ -56,6 +57,12 @@ def _apply_cloud_env() -> None:
     sens = os.environ.get("SIGNAL_SENSITIVITY", "").strip().lower()
     if sens in ("normal", "strict"):
         update_setting("signal_sensitivity", sens)
+    bx_lev = os.environ.get("BINGX_LEVERAGE", "").strip()
+    if bx_lev.isdigit():
+        update_setting("bingx_leverage", max(1, min(100, int(bx_lev))))
+    bx_margin = os.environ.get("BINGX_MARGIN_MODE", "").strip().upper()
+    if bx_margin in ("ISOLATED", "CROSSED"):
+        update_setting("bingx_margin_mode", bx_margin)
 
 
 def _start_health_server(svc: ICTBotService, port: int) -> Optional[http.server.ThreadingHTTPServer]:
@@ -78,6 +85,8 @@ def _start_health_server(svc: ICTBotService, port: int) -> Optional[http.server.
                     "bot_username": svc.bot_username,
                     "uptime_sec": int(time.time() - started),
                     "active_trades": len(get_active_trades()),
+                    "bingx_configured": bingx_is_configured(),
+                    "bingx_mode": "VST_DEMO" if bingx_is_test_mode() else "USDT_LIVE",
                     "xauusd_price": xau.data.last_price if xau else None,
                     "xagusd_smt": xau.data.smt_last_price if xau else None,
                     "btcusdt_price": btc.data.last_price if btc else None,

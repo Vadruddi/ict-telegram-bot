@@ -27,6 +27,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "eth_deposit_usd": 1000.0,
     "crypto_risk_usd": 30.0,
     "risk_percent": 1.0,
+    "bingx_leverage": 20,
+    "bingx_margin_mode": "ISOLATED",
     # Активные часы для новых входов (по часовому поясу трейдера UTC+3; ведение сделок и алерты — 24/7)
     "quiet_mode_enabled": True,
     "active_hour_start": 8,

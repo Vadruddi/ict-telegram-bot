@@ -118,6 +118,26 @@ def init_db() -> None:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS pending_bingx_signals (
+                    signal_id TEXT PRIMARY KEY,
+                    asset TEXT NOT NULL,
+                    display_name TEXT NOT NULL,
+                    direction INTEGER NOT NULL,
+                    entry_price REAL NOT NULL,
+                    stop_loss REAL NOT NULL,
+                    tp1 REAL NOT NULL,
+                    tp2 REAL NOT NULL,
+                    tp3 REAL NOT NULL,
+                    risk_usd REAL NOT NULL,
+                    futures_basis REAL,
+                    futures_price REAL,
+                    created_ts REAL NOT NULL,
+                    executed_order_id TEXT
+                )
+                """
+            )
             conn.commit()
         finally:
             conn.close()
@@ -403,6 +423,85 @@ def evaluate_price_alerts(analysis: FullICTAnalysis) -> List[Tuple[int, str]]:
         finally:
             conn.close()
     return triggered
+
+
+def save_pending_bingx_signal(sig: ICTTradeSignal, live_futures_price: Optional[float] = None) -> None:
+    init_db()
+    with _DB_LOCK:
+        conn = sqlite3.connect(DB_PATH)
+        try:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO pending_bingx_signals
+                (signal_id, asset, display_name, direction, entry_price, stop_loss, tp1, tp2, tp3,
+                 risk_usd, futures_basis, futures_price, created_ts, executed_order_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                        (SELECT executed_order_id FROM pending_bingx_signals WHERE signal_id = ?))
+                """,
+                (
+                    sig.signal_id, sig.asset, sig.display_name, sig.direction,
+                    sig.entry_price, sig.stop_loss, sig.tp1, sig.tp2, sig.tp3,
+                    sig.risk_usd, sig.futures_basis, live_futures_price, sig.created_ts,
+                    sig.signal_id,
+                ),
+            )
+            # Храним последние 60 сигналов
+            conn.execute(
+                """
+                DELETE FROM pending_bingx_signals
+                WHERE signal_id NOT IN (
+                    SELECT signal_id FROM pending_bingx_signals ORDER BY created_ts DESC LIMIT 60
+                )
+                """
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_pending_bingx_signal(signal_id: str):
+    from bingx_trader import PendingSignalRecord
+
+    init_db()
+    with _DB_LOCK:
+        conn = sqlite3.connect(DB_PATH)
+        try:
+            row = conn.execute(
+                """
+                SELECT signal_id, asset, display_name, direction, entry_price, stop_loss,
+                       tp1, tp2, tp3, risk_usd, futures_basis, futures_price, created_ts, executed_order_id
+                FROM pending_bingx_signals WHERE signal_id = ?
+                """,
+                (signal_id,),
+            ).fetchone()
+            if not row:
+                return None, None
+            rec = PendingSignalRecord(
+                signal_id=row[0], asset=row[1], display_name=row[2], direction=int(row[3]),
+                entry_price=float(row[4]), stop_loss=float(row[5]),
+                tp1=float(row[6]), tp2=float(row[7]), tp3=float(row[8]),
+                risk_usd=float(row[9]),
+                futures_basis=float(row[10]) if row[10] is not None else None,
+                futures_price=float(row[11]) if row[11] is not None else None,
+                created_ts=float(row[12]),
+            )
+            return rec, row[13]
+        finally:
+            conn.close()
+
+
+def mark_bingx_signal_executed(signal_id: str, order_id: str) -> None:
+    init_db()
+    with _DB_LOCK:
+        conn = sqlite3.connect(DB_PATH)
+        try:
+            conn.execute(
+                "UPDATE pending_bingx_signals SET executed_order_id = ? WHERE signal_id = ?",
+                (str(order_id or "DONE"), signal_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
 
 
 def clear_signal_history() -> None:

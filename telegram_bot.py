@@ -16,10 +16,18 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
 
+from bingx_trader import (
+    OrderPlan,
+    execute_order_plan,
+    format_order_plan_html,
+    format_status_html as format_bingx_status_html,
+    get_configured_leverage,
+    prepare_order_plan,
+)
 from chart_renderer import render_ict_chart
 from config import load_settings, register_chat_id, save_settings, update_setting
 from data_feed import fetch_btc_with_eth_smt, fetch_eth_with_btc_smt, fetch_gold_with_silver_smt
-from ict_engine import FullICTAnalysis, analyze_ict_full
+from ict_engine import FullICTAnalysis, ICTTradeSignal, analyze_ict_full
 from profit_protection import (
     add_price_alert,
     can_open_new_signal,
@@ -32,9 +40,12 @@ from profit_protection import (
     format_signal_message_html,
     format_statistics_html,
     get_active_trades,
+    get_pending_bingx_signal,
     get_price_alerts,
     init_db,
+    mark_bingx_signal_executed,
     register_new_signal,
+    save_pending_bingx_signal,
 )
 
 
@@ -77,6 +88,7 @@ class ICTBotService:
         self.latest_analysis: Dict[str, FullICTAnalysis] = {}
         self._pending_alert_asset: Dict[int, str] = {}
         self._pending_crypto_risk: set[int] = set()
+        self._pending_order_plans: Dict[str, Tuple[float, OrderPlan]] = {}
         self._scan_lock = threading.Lock()
         init_db()
 
@@ -154,9 +166,25 @@ class ICTBotService:
         for cid in load_settings().get("chat_ids", []):
             self.send_text(int(cid), text_html, reply_markup=MAIN_REPLY_KEYBOARD)
 
-    def broadcast_photo_and_text(self, photo_path: Path, text_html: str) -> None:
+    def broadcast_photo_and_text(
+        self,
+        photo_path: Path,
+        text_html: str,
+        reply_markup: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        rm = reply_markup if reply_markup is not None else MAIN_REPLY_KEYBOARD
         for cid in load_settings().get("chat_ids", []):
-            self.send_photo(int(cid), photo_path, caption_html=text_html, reply_markup=MAIN_REPLY_KEYBOARD)
+            self.send_photo(int(cid), photo_path, caption_html=text_html, reply_markup=rm)
+
+    def _build_bingx_entry_keyboard(self, sig: ICTTradeSignal, analysis: FullICTAnalysis) -> Dict[str, Any]:
+        save_pending_bingx_signal(sig, analysis.data.futures_price)
+        r_val = max(1.0, float(load_settings().get("crypto_risk_usd", sig.risk_usd or 30.0)))
+        r_str = f"{r_val:.0f}" if abs(r_val - round(r_val)) < 0.005 else f"{r_val:.2f}"
+        return {
+            "inline_keyboard": [
+                [{"text": f"🚀 Открыть на BingX (${r_str})", "callback_data": f"bx_prep:{sig.signal_id}"}]
+            ]
+        }
 
     def start(self) -> None:
         if self.is_running:
@@ -239,7 +267,8 @@ class ICTBotService:
                         msg_html = format_signal_message_html(sig, analysis)
                         self.log(f"СИГНАЛ {sig.asset} {sig.direction_str} @ {sig.entry_price} | SL {sig.stop_loss} | TP3 {sig.tp3}")
                         if has_subs:
-                            self.broadcast_photo_and_text(cp, msg_html)
+                            entry_kb = self._build_bingx_entry_keyboard(sig, analysis)
+                            self.broadcast_photo_and_text(cp, msg_html, reply_markup=entry_kb)
                     else:
                         self.log(f"Ночной тихий режим: пропущен новый вход по {sig.asset}.")
 
@@ -274,7 +303,7 @@ class ICTBotService:
             f"🕒 <b>Режим сигналов:</b> {q_txt}\n"
             f"🎚 <b>Фильтр:</b> {sens}\n"
             f"🔧 <b>Поправка XAUUSD:</b> <code>{float(cfg.get('gold_broker_offset_usd', 0.0)):+.2f}$</code>\n\n"
-            f"<i>Команды:</i> <code>/risk_usd 50</code> | <code>/gold 2000</code> | <code>/offset +1.0</code>"
+            f"<i>Команды:</i> <code>/risk_usd 50</code> | <code>/bingx</code> | <code>/leverage 20</code> | <code>/gold 2000</code> | <code>/offset +1.0</code>"
         )
         kb = {
             "inline_keyboard": [
@@ -428,6 +457,34 @@ class ICTBotService:
                 self.send_text(chat_id, "Пример: <code>/risk_usd 50</code>", MAIN_REPLY_KEYBOARD)
             return
 
+        if text.lower().startswith("/bingx"):
+            self.send_text(chat_id, format_bingx_status_html(), MAIN_REPLY_KEYBOARD)
+            return
+
+        if text.lower().startswith("/leverage"):
+            parts = text.split()
+            if len(parts) < 2:
+                cur_l = get_configured_leverage()
+                self.send_text(
+                    chat_id,
+                    f"⚙️ Текущее плечо для BingX: <b>{cur_l}x</b> (маржа ISOLATED).\n"
+                    f"Чтобы изменить: <code>/leverage 20</code> <i>(рекомендуем 15–25x для безопасности стопа)</i>.",
+                    MAIN_REPLY_KEYBOARD,
+                )
+                return
+            try:
+                val = max(1, min(100, int(parts[1].lower().replace("x", ""))))
+                update_setting("bingx_leverage", val)
+                warn = (
+                    "\n⚠️ <i>При плече ≥ 40x и ISOLATED марже ликвидация может наступить раньше стопа 1.5%! Безопаснее 20x.</i>"
+                    if val >= 40
+                    else ""
+                )
+                self.send_text(chat_id, f"✅ Плечо BingX установлено: <b>{val}x</b>{warn}", MAIN_REPLY_KEYBOARD)
+            except Exception:
+                self.send_text(chat_id, "Пример: <code>/leverage 20</code>", MAIN_REPLY_KEYBOARD)
+            return
+
         if "Риск $" in text or text.lower() == "/risk_usd":
             self._pending_alert_asset.pop(chat_id, None)
             self._pending_crypto_risk.add(chat_id)
@@ -502,7 +559,8 @@ class ICTBotService:
                 cp = render_ict_chart(a, focus_tf="M15" if a.signal else "H1")
                 self.send_photo(chat_id, cp, caption_html=format_full_digest_html(a), reply_markup=MAIN_REPLY_KEYBOARD)
                 if a.signal:
-                    self.send_text(chat_id, format_signal_message_html(a.signal, a), reply_markup=MAIN_REPLY_KEYBOARD)
+                    entry_kb = self._build_bingx_entry_keyboard(a.signal, a)
+                    self.send_text(chat_id, format_signal_message_html(a.signal, a), reply_markup=entry_kb)
             except Exception as e:
                 self.send_text(chat_id, f"⚠️ Ошибка: {html.escape(str(e))}", MAIN_REPLY_KEYBOARD)
             return
@@ -514,7 +572,8 @@ class ICTBotService:
                 cp = render_ict_chart(a, focus_tf="M15" if a.signal else "H1")
                 self.send_photo(chat_id, cp, caption_html=format_full_digest_html(a), reply_markup=MAIN_REPLY_KEYBOARD)
                 if a.signal:
-                    self.send_text(chat_id, format_signal_message_html(a.signal, a), reply_markup=MAIN_REPLY_KEYBOARD)
+                    entry_kb = self._build_bingx_entry_keyboard(a.signal, a)
+                    self.send_text(chat_id, format_signal_message_html(a.signal, a), reply_markup=entry_kb)
             except Exception as e:
                 self.send_text(chat_id, f"⚠️ Ошибка: {html.escape(str(e))}", MAIN_REPLY_KEYBOARD)
             return
@@ -526,7 +585,8 @@ class ICTBotService:
                 cp = render_ict_chart(a, focus_tf="M15" if a.signal else "H1")
                 self.send_photo(chat_id, cp, caption_html=format_full_digest_html(a), reply_markup=MAIN_REPLY_KEYBOARD)
                 if a.signal:
-                    self.send_text(chat_id, format_signal_message_html(a.signal, a), reply_markup=MAIN_REPLY_KEYBOARD)
+                    entry_kb = self._build_bingx_entry_keyboard(a.signal, a)
+                    self.send_text(chat_id, format_signal_message_html(a.signal, a), reply_markup=entry_kb)
             except Exception as e:
                 self.send_text(chat_id, f"⚠️ Ошибка: {html.escape(str(e))}", MAIN_REPLY_KEYBOARD)
             return
@@ -549,7 +609,8 @@ class ICTBotService:
                         if can_open_new_signal(a.signal):
                             register_new_signal(a.signal)
                         cp = render_ict_chart(a, focus_tf="M15", override_signal=a.signal)
-                        self.send_photo(chat_id, cp, caption_html=format_signal_message_html(a.signal, a), reply_markup=MAIN_REPLY_KEYBOARD)
+                        entry_kb = self._build_bingx_entry_keyboard(a.signal, a)
+                        self.send_photo(chat_id, cp, caption_html=format_signal_message_html(a.signal, a), reply_markup=entry_kb)
                 except Exception as e:
                     self.log(f"Ошибка ручного поиска {asset}: {e}")
             if not found:
@@ -610,9 +671,77 @@ class ICTBotService:
         cb_id = cb.get("id")
         data = cb.get("data", "")
         chat_id = int(cb.get("message", {}).get("chat", {}).get("id", 0))
+        cfg_auth = load_settings()
+        owner_id = cfg_auth.get("owner_chat_id")
+        if owner_id is not None and int(owner_id) != chat_id and chat_id not in [int(x) for x in cfg_auth.get("chat_ids", [])]:
+            if token and cb_id:
+                try:
+                    self._http.post(
+                        self._api_url(token, "answerCallbackQuery"),
+                        data={"callback_query_id": cb_id, "text": "Доступ только для владельца.", "show_alert": True},
+                        timeout=8,
+                    )
+                except Exception:
+                    pass
+            return
         ack = "Готово!"
 
-        if data.startswith("crisk:"):
+        if data.startswith("bx_prep:"):
+            sid = data.split(":", 1)[1]
+            rec, exec_id = get_pending_bingx_signal(sid)
+            if rec is None:
+                ack = "Сигнал не найден"
+                self.send_text(chat_id, "⚠️ Этот сигнал уже устарел или сервер перезапускался. Дождитесь нового сигнала.", MAIN_REPLY_KEYBOARD)
+            elif exec_id:
+                ack = "Уже открыт"
+                self.send_text(chat_id, f"ℹ️ По этому сигналу уже отправлялся ордер на BingX (ID: <code>{html.escape(str(exec_id))}</code>).", MAIN_REPLY_KEYBOARD)
+            else:
+                plan = prepare_order_plan(rec)
+                if not plan.ok:
+                    ack = "Вход отклонён"
+                    self.send_text(chat_id, f"⚠️ <b>Нельзя открыть сделку:</b>\n\n{plan.error_ru}", MAIN_REPLY_KEYBOARD)
+                else:
+                    self._pending_order_plans[sid] = (time.time(), plan)
+                    ack = "Проверьте параметры"
+                    kb = {
+                        "inline_keyboard": [[
+                            {"text": "✅ Подтвердить вход", "callback_data": f"bx_exec:{sid}"},
+                            {"text": "❌ Отмена", "callback_data": f"bx_cancel:{sid}"},
+                        ]]
+                    }
+                    self.send_text(chat_id, format_order_plan_html(plan), reply_markup=kb)
+        elif data.startswith("bx_cancel:"):
+            sid = data.split(":", 1)[1]
+            self._pending_order_plans.pop(sid, None)
+            ack = "Отменено"
+            self.send_text(chat_id, "❌ Вход на BingX отменён.", MAIN_REPLY_KEYBOARD)
+        elif data.startswith("bx_exec:"):
+            sid = data.split(":", 1)[1]
+            rec, exec_id = get_pending_bingx_signal(sid)
+            if exec_id:
+                ack = "Уже открыт"
+                self.send_text(chat_id, f"ℹ️ Ордер по этому сигналу уже открыт (ID: <code>{html.escape(str(exec_id))}</code>).", MAIN_REPLY_KEYBOARD)
+            elif rec is None:
+                ack = "Сигнал устарел"
+                self.send_text(chat_id, "⚠️ Сигнал устарел (возможен перезапуск сервера).", MAIN_REPLY_KEYBOARD)
+            else:
+                cached = self._pending_order_plans.pop(sid, None)
+                if cached and (time.time() - cached[0]) <= 90:
+                    plan = cached[1]
+                else:
+                    plan = prepare_order_plan(rec)
+                if not plan.ok:
+                    ack = "Вход отклонён"
+                    self.send_text(chat_id, f"⚠️ <b>Вход отменён:</b>\n\n{plan.error_ru}", MAIN_REPLY_KEYBOARD)
+                else:
+                    res = execute_order_plan(plan)
+                    if res.ok:
+                        mark_bingx_signal_executed(sid, res.entry_order_id or "DONE")
+                        ack = "Сделка открыта!"
+                    else:
+                        ack = "Ошибка ордера"
+                    self.send_text(chat_id, res.message_html, MAIN_REPLY_KEYBOARD)
+        elif data.startswith("crisk:"):
             v = max(1.0, float(data.split(":")[1]))
             update_setting("crypto_risk_usd", v)
             if chat_id:
@@ -695,7 +824,7 @@ class ICTBotService:
             except Exception:
                 pass
 
-        if chat_id and not data.startswith(("close:", "alert_new:", "alert_del:", "stats:", "crisk:")):
+        if chat_id and not data.startswith(("close:", "alert_new:", "alert_del:", "stats:", "crisk:", "bx_")):
             t, kb = self._build_settings_markup()
             self.send_text(chat_id, f"✅ <b>{html.escape(ack)}</b>\n\n{t}", reply_markup=kb)
 

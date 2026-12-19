@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import datetime
 import math
 import time
 from dataclasses import dataclass, field
@@ -138,6 +139,13 @@ class FullICTAnalysis:
     fvgs_h1: List[FVGZone]
     signal: Optional[ICTTradeSignal]
     watch_hint_ru: str
+
+
+def is_gold_forex_weekend(now_utc: Optional[datetime.datetime] = None) -> bool:
+    """Форекс-рынок золота (XAUUSD) закрыт с пятницы 22:00 UTC до воскресенья 23:00 UTC."""
+    dt = now_utc or datetime.datetime.now(datetime.timezone.utc)
+    wd, hr = dt.weekday(), dt.hour
+    return (wd == 4 and hr >= 22) or wd == 5 or (wd == 6 and hr < 23)
 
 
 def _round_p(asset: str, p: float) -> float:
@@ -627,6 +635,9 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
                 ict_confirms.append("🛡 Путь чист: встречных FVG-стен перед входом нет")
 
     trade_signal: Optional[ICTTradeSignal] = None
+    gold_weekend_closed = (data.asset == "XAUUSD") and is_gold_forex_weekend()
+    if gold_weekend_closed:
+        candidate_dir = 0
 
     if candidate_dir != 0 and data.bars_m15:
         recent_b = data.bars_m15[-16:]
@@ -708,11 +719,17 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
         )
         watch_hint = "Сформирован снайперский гибридный сигнал (+ SMT/FVG)!"
     else:
-        blk = f" ({block_reason_ru})" if block_reason_ru else ""
-        watch_hint = (
-            f"Top-Down Вектор: {td_lbl} | H1: {river_h1.environment_ru} ({river_h1.position_in_river_pct:.0f}% русла) | "
-            f"SMT: {smt.summary_ru}{blk}. Ждём чистый вход без встречного SMT и FVG-стены."
-        )
+        if gold_weekend_closed:
+            watch_hint = (
+                "⏸ Выходной день: Форекс-рынок золота закрыт (Пт 22:00 – Вс 23:00 UTC). "
+                "Новые сигналы по золоту отключены до открытия рынка в понедельник."
+            )
+        else:
+            blk = f" ({block_reason_ru})" if block_reason_ru else ""
+            watch_hint = (
+                f"Top-Down Вектор: {td_lbl} | H1: {river_h1.environment_ru} ({river_h1.position_in_river_pct:.0f}% русла) | "
+                f"SMT: {smt.summary_ru}{blk}. Ждём чистый вход без встречного SMT и FVG-стены."
+            )
 
     return FullICTAnalysis(
         data=data,

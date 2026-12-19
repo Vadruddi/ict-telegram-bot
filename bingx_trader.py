@@ -459,11 +459,12 @@ def prepare_order_plan(rec: PendingSignalRecord) -> OrderPlan:
             ),
         )
 
-    # Защита по выходным для золота (Форекс в сб/вс закрыт, стакан тонкий)
-    if rec.asset == "XAUUSD" and datetime.datetime.now(datetime.timezone.utc).weekday() in (5, 6):
+    # Защита по выходным для золота (Форекс-рынок золота закрыт с Пт 22:00 до Вс 23:00 UTC)
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    if rec.asset == "XAUUSD" and ((now_utc.weekday() == 4 and now_utc.hour >= 22) or now_utc.weekday() == 5 or (now_utc.weekday() == 6 and now_utc.hour < 23)):
         return OrderPlan(
             ok=False,
-            error_ru="Сейчас выходной (Сб/Вс UTC) — Форекс-рынок золота закрыт. Открытие золота на BingX заблокировано ради безопасности от тонкого стакана.",
+            error_ru="Сейчас выходной (Форекс-рынок золота закрыт Пт 22:00 – Вс 23:00 UTC). Открытие золота на BingX заблокировано до понедельника.",
         )
 
     try:

@@ -29,7 +29,7 @@ from bingx_trader import (
 from chart_renderer import render_ict_chart
 from config import load_settings, register_chat_id, save_settings, update_setting
 from data_feed import fetch_btc_with_eth_smt, fetch_eth_with_btc_smt, fetch_gold_with_silver_smt
-from ict_engine import FullICTAnalysis, ICTTradeSignal, analyze_ict_full
+from ict_engine import FullICTAnalysis, ICTTradeSignal, analyze_ict_full, is_gold_forex_weekend
 from profit_protection import (
     add_price_alert,
     can_open_new_signal,
@@ -276,6 +276,8 @@ class ICTBotService:
             for asset in ("XAUUSD", "BTCUSDT", "ETHUSDT"):
                 if self._stop_event.is_set():
                     break
+                if asset == "XAUUSD" and is_gold_forex_weekend():
+                    continue
                 try:
                     analysis = self.run_single_asset_analysis(asset)
                 except Exception as e:

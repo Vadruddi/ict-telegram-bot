@@ -52,6 +52,21 @@ from profit_protection import (
 )
 
 
+BOT_MENU_COMMANDS: List[Dict[str, str]] = [
+    {"command": "bingx", "description": "Статус BingX, баланс и открытые позиции"},
+    {"command": "risk_usd", "description": "Риск (стоп) в $ для BTC, ETH и Золота"},
+    {"command": "leverage", "description": "Выбрать плечо BingX (10x–30x)"},
+    {"command": "gold", "description": "Разбор Золота (XAUUSD + BingX GOLD)"},
+    {"command": "btc", "description": "Разбор Биткоина (BTC-USDT)"},
+    {"command": "eth", "description": "Разбор Эфира (ETH-USDT)"},
+    {"command": "stats", "description": "Статистика закрытых сделок"},
+    {"command": "trades", "description": "Активные сделки в отслеживании"},
+    {"command": "alert", "description": "Ценовые алерты (создать / список)"},
+    {"command": "settings", "description": "Настройки бота и Авто-БУ BingX"},
+    {"command": "start", "description": "Обновить главное меню"},
+]
+
+
 MAIN_REPLY_KEYBOARD = {
     "keyboard": [
         [{"text": "🥇 Золото (XAUUSD)"}, {"text": "₿ Биткоин (BTC)"}, {"text": "🔷 Эфир (ETH)"}],
@@ -189,6 +204,22 @@ class ICTBotService:
             ]
         }
 
+    def _register_bot_menu(self, token: str) -> None:
+        """Регистрирует список всех команд и синюю кнопку «≡ Меню» слева от поля ввода Telegram."""
+        try:
+            self._http.post(
+                self._api_url(token, "setMyCommands"),
+                json={"commands": BOT_MENU_COMMANDS},
+                timeout=10,
+            )
+            self._http.post(
+                self._api_url(token, "setChatMenuButton"),
+                json={"menu_button": {"type": "commands"}},
+                timeout=10,
+            )
+        except Exception as e:
+            self.log(f"Не удалось зарегистрировать кнопку Меню: {e}")
+
     def start(self) -> None:
         if self.is_running:
             return
@@ -201,6 +232,7 @@ class ICTBotService:
             self._http.post(self._api_url(token, "deleteWebhook"), timeout=8)
         except Exception:
             pass
+        self._register_bot_menu(token)
         self.bot_username = me.get("username", "")
         self._stop_event.clear()
         self._poll_thread = threading.Thread(target=self._poll_loop, name="ICTPoll", daemon=True)
@@ -484,11 +516,24 @@ class ICTBotService:
             parts = text.split()
             if len(parts) < 2:
                 cur_l = get_configured_leverage()
+                lev_kb = {
+                    "inline_keyboard": [
+                        [
+                            {"text": "10x", "callback_data": "bx_lev:10"},
+                            {"text": "15x", "callback_data": "bx_lev:15"},
+                            {"text": "20x ⭐", "callback_data": "bx_lev:20"},
+                            {"text": "25x", "callback_data": "bx_lev:25"},
+                            {"text": "30x", "callback_data": "bx_lev:30"},
+                        ]
+                    ]
+                }
                 self.send_text(
                     chat_id,
-                    f"⚙️ Текущее плечо для BingX: <b>{cur_l}x</b> (маржа ISOLATED).\n"
-                    f"Чтобы изменить: <code>/leverage 20</code> <i>(рекомендуем 15–25x для безопасности стопа)</i>.",
-                    MAIN_REPLY_KEYBOARD,
+                    f"⚙️ <b>ПЛЕЧО ДЛЯ BINGX (ISOLATED)</b>\n"
+                    f"• Текущее плечо: <b>{cur_l}x</b>\n"
+                    f"• Рекомендуем <b>15–25x</b>, чтобы стоп 1.5% всегда был далеко от ликвидации.\n\n"
+                    f"👇 Выберите кнопкой ниже или введите вручную (например: <code>/leverage 20</code>):",
+                    reply_markup=lev_kb,
                 )
                 return
             try:
@@ -571,7 +616,7 @@ class ICTBotService:
                 return
             self._pending_alert_asset.pop(chat_id, None)
 
-        if "Золото" in text:
+        if "Золото" in text or text.lower() == "/gold":
             self.send_text(chat_id, "⏳ Анализирую Золото (XAUUSD) + SMT с Серебром (XAGUSD)...")
             try:
                 a = self.run_single_asset_analysis("XAUUSD")
@@ -584,7 +629,7 @@ class ICTBotService:
                 self.send_text(chat_id, f"⚠️ Ошибка: {html.escape(str(e))}", MAIN_REPLY_KEYBOARD)
             return
 
-        if "Биткоин" in text:
+        if "Биткоин" in text or text.lower() == "/btc":
             self.send_text(chat_id, "⏳ Анализирую Биткоин (BTC) + SMT с Эфиром (ETH)...")
             try:
                 a = self.run_single_asset_analysis("BTCUSDT")
@@ -597,7 +642,7 @@ class ICTBotService:
                 self.send_text(chat_id, f"⚠️ Ошибка: {html.escape(str(e))}", MAIN_REPLY_KEYBOARD)
             return
 
-        if "Эфир" in text:
+        if "Эфир" in text or text.lower() == "/eth":
             self.send_text(chat_id, "⏳ Анализирую Эфир (ETH) + SMT с Биткоином (BTC)...")
             try:
                 a = self.run_single_asset_analysis("ETHUSDT")
@@ -644,7 +689,7 @@ class ICTBotService:
                 )
             return
 
-        if "Активные сделки" in text:
+        if "Активные сделки" in text or text.lower() == "/trades":
             trades = get_active_trades()
             if not trades:
                 self.send_text(chat_id, "📌 Активных сделок сейчас нет. Бот сканирует рынки каждую минуту.", MAIN_REPLY_KEYBOARD)
@@ -665,7 +710,7 @@ class ICTBotService:
             self.send_text(chat_id, "\n".join(lines), reply_markup={"inline_keyboard": btns})
             return
 
-        if "Настройки" in text:
+        if "Настройки" in text or text.lower() == "/settings":
             t, kb = self._build_settings_markup()
             self.send_text(chat_id, t, reply_markup=kb)
             return
@@ -769,6 +814,12 @@ class ICTBotService:
             if chat_id:
                 t, kb = self._build_settings_markup()
                 self.send_text(chat_id, f"✅ <b>{ack}</b>\n\n{t}", reply_markup=kb)
+        elif data.startswith("bx_lev:"):
+            val = max(1, min(100, int(data.split(":")[1])))
+            update_setting("bingx_leverage", val)
+            ack = f"Плечо: {val}x"
+            if chat_id:
+                self.send_text(chat_id, f"✅ Плечо BingX установлено: <b>{val}x</b> (маржа ISOLATED).", MAIN_REPLY_KEYBOARD)
         elif data.startswith("crisk:"):
             v = max(1.0, float(data.split(":")[1]))
             update_setting("crypto_risk_usd", v)

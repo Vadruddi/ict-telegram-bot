@@ -128,8 +128,8 @@ def is_configured() -> bool:
 
 
 def is_test_mode() -> bool:
-    raw = os.environ.get("BINGX_TEST_MODE", "true").strip().lower()
-    return raw not in ("0", "false", "no", "off", "live", "real")
+    raw = os.environ.get("BINGX_TEST_MODE", "false").strip().lower()
+    return raw in ("1", "true", "yes", "on", "demo", "vst", "test")
 
 
 def get_base_url() -> str:
@@ -369,8 +369,7 @@ def prepare_order_plan(rec: PendingSignalRecord) -> OrderPlan:
                 "Добавьте в <b>Render → Environment</b>:\n"
                 "• <code>BINGX_API_KEY</code>\n"
                 "• <code>BINGX_API_SECRET</code>\n"
-                "• <code>BINGX_TEST_MODE=true</code> <i>(для демо VST)</i>\n"
-                "• <code>BINGX_LEVERAGE=20</code>"
+                "• <code>BINGX_LEVERAGE=20</code> <i>(по умолчанию 20x, реальный счёт USDT)</i>"
             ),
         )
 
@@ -672,8 +671,7 @@ def format_status_html() -> str:
             "Чтобы включить вход по кнопке прямо из сигналов, добавьте в <b>Render → Environment</b>:\n"
             "• <code>BINGX_API_KEY</code>\n"
             "• <code>BINGX_API_SECRET</code>\n"
-            "• <code>BINGX_TEST_MODE=true</code> <i>(сначала демо VST!)</i>\n"
-            "• <code>BINGX_LEVERAGE=20</code>\n\n"
+            "• <code>BINGX_LEVERAGE=20</code> <i>(по умолчанию 20x, реальный счёт USDT)</i>\n\n"
             "<b>Пары BingX:</b> BTC-USDT, ETH-USDT, NCCOGOLD2USD-USDT (самое ликвидное золото)."
         )
     try:

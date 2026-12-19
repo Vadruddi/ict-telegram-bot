@@ -40,6 +40,7 @@ SYMBOL_MAP: Dict[str, str] = {
 
 LIVE_BASE = "https://open-api.bingx.com"
 VST_BASE = "https://open-api-vst.bingx.com"
+ROUND_TRIP_FEE_RATE = 0.0010  # 0.05% MARKET-вход + 0.05% STOP_MARKET-выход на BingX
 
 _CONTRACT_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _CACHE_LOCK = threading.RLock()
@@ -104,6 +105,8 @@ class OrderPlan:
     notional_usd: float = 0.0
     margin_usd: float = 0.0
     risk_usd_actual: float = 0.0
+    price_risk_usd: float = 0.0
+    fee_usd_est: float = 0.0
     price_precision: int = 2
     qty_precision: int = 4
     min_qty: float = 0.0001
@@ -518,9 +521,13 @@ def prepare_order_plan(rec: PendingSignalRecord) -> OrderPlan:
 
     stop_dist = abs(live_fut - fut_sl)
     stop_dist_pct = (stop_dist / max(live_fut, 1e-9)) * 100.0
-    # Риск всегда берём из актуальной настройки crypto_risk_usd (или из сигнала)
+    orig_stop_dist = abs(rec.entry_price - rec.stop_loss)
+    # Не раздуваем объём позиции выше расчётного объёма сигнала, если цена откатилась ближе к стопу!
+    sizing_dist = max(stop_dist, orig_stop_dist) if orig_stop_dist > 1e-9 else stop_dist
+    # Учитываем круговую комиссию BingX (0.10%), чтобы реальный убыток со всеми комиссиями не превышал risk_usd
     risk_usd = max(1.0, float(load_settings().get("crypto_risk_usd", rec.risk_usd or 30.0)))
-    raw_qty = risk_usd / max(stop_dist, 1e-9)
+    eff_sizing_dist = sizing_dist + live_fut * ROUND_TRIP_FEE_RATE
+    raw_qty = risk_usd / max(eff_sizing_dist, 1e-9)
     total_qty = _floor_dec(raw_qty, spec.qty_precision)
 
     if total_qty < spec.min_qty or (total_qty * live_fut) < spec.min_usdt:
@@ -536,13 +543,17 @@ def prepare_order_plan(rec: PendingSignalRecord) -> OrderPlan:
     margin_mode = get_configured_margin_mode()
     notional = total_qty * live_fut
     margin_usd = notional / max(leverage, 1)
-    risk_actual = total_qty * stop_dist
+    price_risk_usd = total_qty * stop_dist
+    fee_usd_est = notional * ROUND_TRIP_FEE_RATE
+    risk_actual = price_risk_usd + fee_usd_est
 
     tp_slices = split_take_profit_qtys(
         total_qty, fut_tp1, fut_tp2, fut_tp3, spec.qty_precision, spec.min_qty, spec.min_usdt, live_fut
     )
 
     warnings: List[str] = []
+    if orig_stop_dist > 1e-9 and stop_dist < orig_stop_dist * 0.35:
+        warnings.append(f"⚠️ Цена уже прошла >65% пути к стопу ({stop_dist_pct:.2f}%) — до стопа очень близко.")
     # Проверка риска ликвидации при высоком плече и ISOLATED марже!
     est_liq_pct = (100.0 / max(leverage, 1)) * 0.82
     if margin_mode == "ISOLATED" and stop_dist_pct >= est_liq_pct:
@@ -602,6 +613,8 @@ def prepare_order_plan(rec: PendingSignalRecord) -> OrderPlan:
         notional_usd=notional,
         margin_usd=margin_usd,
         risk_usd_actual=risk_actual,
+        price_risk_usd=price_risk_usd,
+        fee_usd_est=fee_usd_est,
         price_precision=p_prec,
         qty_precision=spec.qty_precision,
         min_qty=spec.min_qty,
@@ -639,7 +652,7 @@ def format_order_plan_html(plan: OrderPlan) -> str:
         f"• Текущая цена (фьючерс): <code>{p_fn(plan.live_fut_price)}</code> <i>(разница со спотом {basis_s})</i>\n"
         f"• Объём входа: <b><code>{q_fn(plan.total_qty)}</code></b> (~${plan.notional_usd:.0f})\n"
         f"• Требуемая маржа: <b>~${plan.margin_usd:.2f}</b>\n"
-        f"• Риск до стопа: <b>~${plan.risk_usd_actual:.2f}</b> ({plan.stop_dist_pct:.2f}%)\n"
+        f"• Риск до стопа (с ком.): <b>~${plan.risk_usd_actual:.2f}</b> <i>(цена ${plan.price_risk_usd:.2f} + ком. ~${plan.fee_usd_est:.2f}, стоп {plan.stop_dist_pct:.2f}%)</i>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"🛑 <b>Стоп-лосс (MARKET):</b> <code>{p_fn(plan.fut_sl)}</code> (на 100%)\n"
         f"🎯 <b>Тейк-профиты (LIMIT):</b>\n{tp_lines}"

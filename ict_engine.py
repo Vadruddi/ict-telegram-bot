@@ -441,18 +441,20 @@ def _format_position_size(
     dist = abs(entry - stop)
     if dist <= 1e-8:
         return risk_usd, "—"
+    # Учитываем круговую комиссию BingX (0.05% вход + 0.05% стоп = 0.10%), чтобы реальный минус по стопу был ровно risk_usd!
+    eff_dist = dist + entry * 0.0010
     action_ru = "КУПИТЬ" if direction == 1 else "ПРОДАТЬ"
     if asset == "XAUUSD":
-        gold_qty = risk_usd / dist
+        gold_qty = risk_usd / eff_dist
         notional = gold_qty * entry
-        return risk_usd, f"{action_ru} {gold_qty:.4f} GOLD (~${notional:.0f} на BingX)"
+        return risk_usd, f"{action_ru} {gold_qty:.4f} GOLD (~${notional:.0f} на BingX, с учётом ком.)"
     if asset == "ETHUSDT":
-        eth_qty = risk_usd / dist
+        eth_qty = risk_usd / eff_dist
         notional = eth_qty * entry
-        return risk_usd, f"{action_ru} {eth_qty:.3f} ETH (~${notional:.0f} на BingX)"
-    btc_qty = risk_usd / dist
+        return risk_usd, f"{action_ru} {eth_qty:.3f} ETH (~${notional:.0f} на BingX, с учётом ком.)"
+    btc_qty = risk_usd / eff_dist
     notional = btc_qty * entry
-    return risk_usd, f"{action_ru} {btc_qty:.4f} BTC (~${notional:.0f} на BingX)"
+    return risk_usd, f"{action_ru} {btc_qty:.4f} BTC (~${notional:.0f} на BingX, с учётом ком.)"
 
 
 def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None) -> FullICTAnalysis:
@@ -643,7 +645,10 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
         recent_b = data.bars_m15[-16:]
         atr_m15 = sum(b.high - b.low for b in recent_b) / max(1, len(recent_b))
         buf = max(tick * 3, atr_m15 * 0.35)
-        if data.asset in ("BTCUSDT", "ETHUSDT"):
+        if data.asset == "ETHUSDT":
+            # Эфир волатильнее BTC: минимальный стоп 0.75% защищает от обычных M15-шпилек и лишней комиссии
+            min_d, max_d = max(atr_m15 * 1.60, cur_p * 0.0075), max(atr_m15 * 4.5, cur_p * 0.018)
+        elif data.asset == "BTCUSDT":
             min_d, max_d = max(atr_m15 * 1.45, cur_p * 0.0055), max(atr_m15 * 4.2, cur_p * 0.015)
         else:
             min_d, max_d = max(atr_m15 * 1.25, cur_p * 0.0025), max(atr_m15 * 4.0, cur_p * 0.012)

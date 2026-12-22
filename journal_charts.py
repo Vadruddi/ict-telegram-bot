@@ -219,15 +219,6 @@ def render_chart(frame,sig,method,source):
             yy=y(p0); col=turquoise if direction==1 else red
             draw.line((left,yy,sx,yy),fill=col,width=1)
             draw.text((left+5,yy-22),"Bot liquidity sweep",font=small,fill=col,stroke_width=2,stroke_fill="#101826")
-    for ta,pa,tb,pb,tag in frame.segments:
-        if visible(ta) and visible(tb) and inside(pa) and inside(pb):
-            draw.line((x(index(ta)),y(pa),x(index(tb)),y(pb)),fill="#7ab5ff",width=3)
-    # Position tags come directly from the bot's monowaves, only recent unobstructed ones.
-    label_times=[t for t,_,_ in frame.labels]
-    for ta,pa,tb,pb,tag in frame.segments[-10:]:
-        if tag and visible(tb) and inside(pb) and all(abs(tb-t)>frame.seconds for t in label_times):
-            draw.text((x(index(tb)),y(pb)+13),tag,font=small,fill="#7ab5ff",
-                      stroke_width=2,stroke_fill="#101826",anchor="mt")
     for price,label in frame.structure:
         if inside(price):
             yy=y(price)

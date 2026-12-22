@@ -1,0 +1,249 @@
+"""Opt-in, independent journal export. No Telegram or trading operations."""
+from __future__ import annotations
+
+import datetime as dt
+import os
+import queue
+import threading
+import time
+from urllib.parse import urlparse
+
+_queue=queue.Queue(maxsize=8)
+_worker_lock=threading.Lock()
+_worker=None
+
+
+def _cfg():
+    if os.getenv("VAHATRADE_JOURNAL_ENABLED","").strip()!="1":
+        return None
+    token=os.getenv("YONOTE_API_TOKEN","").strip()
+    base=os.getenv("YONOTE_BASE_URL","").strip().rstrip("/")
+    root=os.getenv("YONOTE_ROOT_ID","").strip()
+    parent=os.getenv("YONOTE_PARENT_ID","").strip()
+    hosts={s.strip().lower() for s in os.getenv("YONOTE_UPLOAD_HOSTS","").split(",") if s.strip()}
+    p=urlparse(base)
+    if (not token or not root or not parent or not hosts or p.scheme!="https" or not p.hostname
+            or p.username or p.password or p.query or p.fragment or p.path or p.port):
+        raise ValueError("Missing or invalid journal configuration")
+    return token,base,root,parent,hosts
+
+
+class YonoteAPI:
+    def __init__(self, token,base):
+        self.token=token
+        self.base=base
+
+    def call(self, endpoint,payload):
+        # No delete/move/share or trading endpoint exists in this module.
+        if endpoint not in {"documents.info","documents.list","documents.create",
+                            "attachments.create","documents.update"}:
+            raise ValueError("Unsupported journal operation")
+        import requests
+        r=requests.post(self.base+"/api/"+endpoint,json=payload,
+            headers={"Authorization":"Bearer "+self.token,"Accept":"application/json"},
+            timeout=(5,25),allow_redirects=False)
+        if not 200<=r.status_code<300:
+            raise RuntimeError(f"Yonote {endpoint} HTTP {r.status_code}")
+        result=r.json()
+        if result.get("ok") is False or result.get("success") is False or "data" not in result:
+            raise RuntimeError(f"Yonote {endpoint} unsuccessful")
+        return result
+
+
+def signal_title(method,sig):
+    if method not in ("ICT","NEoWave"): raise ValueError("Invalid method")
+    if sig.direction not in (-1,1): raise ValueError("Invalid direction")
+    symbol={"BTCUSDT":"BTC-USDT","ETHUSDT":"ETH-USDT","XAUUSD":"XAUUSD"}.get(sig.asset)
+    if symbol is None: raise ValueError("Unknown asset")
+    when=dt.datetime.fromtimestamp(sig.created_ts,dt.timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+    return f"{method} · {symbol} · {'Long' if sig.direction==1 else 'Short'} · {when}"
+
+
+def verify_scope(api,method,parent,root):
+    p=api.call("documents.info",{"id":parent})["data"]
+    if p.get("id")!=parent or p.get("title")!=method or p.get("parentDocumentId")!=root:
+        raise ValueError("Parent not within configured journal")
+    r=api.call("documents.info",{"id":root})["data"]
+    if (r.get("id")!=root or r.get("title")!="VahaTrade Signals" or r.get("parentDocumentId") is not None
+            or r.get("collectionId")!=p.get("collectionId") or not p.get("collectionId")):
+        raise ValueError("Wrong journal root")
+    return p["collectionId"]
+
+
+def find_existing(api,parent,title):
+    offset=0
+    for _ in range(100):
+        page=api.call("documents.list",{"parentDocumentId":parent,"limit":25,"offset":offset})["data"]
+        if not isinstance(page,list): raise RuntimeError("Unexpected document list")
+        for d in page:
+            if d.get("title")==title:
+                return d["id"]
+        if not page or len(page)<25: return None
+        offset+=len(page)
+    raise RuntimeError("Cannot verify duplicates")
+
+
+def upload_png(api,doc,name,png,hosts):
+    import requests
+    a=api.call("attachments.create",{"name":name,"documentId":doc,
+             "contentType":"image/png","size":len(png)})["data"]
+    url=a["uploadUrl"]
+    p=urlparse(url)
+    if p.scheme!="https" or p.hostname not in hosts or p.username or p.password or p.port not in (None,443):
+        raise ValueError("Unapproved upload host; inspect the signed storage origin locally")
+    # Presigned side receives only PNG and provider's form fields; never Yonote API token.
+    r=requests.post(url,data=a["form"],files={"file":(name,png,"image/png")},
+         timeout=(5,35),allow_redirects=False)
+    if not 200<=r.status_code<300: raise RuntimeError(f"PNG upload HTTP {r.status_code}")
+    attachment=a["attachment"]
+    aid=attachment.get("id")
+    if not aid: raise RuntimeError("Yonote did not return attachment ID")
+    import uuid
+    aid=str(uuid.UUID(str(aid)))
+    # Confirm the uploaded file via the documented attachment redirect endpoint.
+    import hashlib
+    redirect=requests.post(api.base+"/api/attachments.redirect",json={"id":aid,"documentId":doc},
+        headers={"Authorization":"Bearer "+api.token},timeout=(5,25),allow_redirects=False)
+    if redirect.status_code!=302: raise RuntimeError("Attachment redirect failed")
+    location=redirect.headers["Location"]; parsed=urlparse(location)
+    if parsed.scheme!="https" or parsed.hostname not in hosts or parsed.username or parsed.password or parsed.port not in (None,443):
+        raise ValueError("Unapproved download host")
+    for attempt in range(4):
+        try:
+            downloaded=requests.get(location,timeout=(5,35),allow_redirects=False)
+            if downloaded.status_code not in (404, 429, 500, 502, 503, 504): break
+        except requests.RequestException:
+            if attempt == 3: raise
+        if attempt < 3: time.sleep(2 ** attempt)
+    if downloaded.status_code!=200 or hashlib.sha256(downloaded.content).digest()!=hashlib.sha256(png).digest():
+        raise RuntimeError("Uploaded PNG verification failed")
+    # Prefer Yonote's own stable reference. Do not embed a signed storage URL.
+    ref=attachment.get("url","")
+    if ref.startswith("/api/attachments.redirect?"):
+        return api.base+ref
+    if ref.startswith(api.base+"/api/attachments.redirect?"):
+        return ref
+    return api.base+"/api/attachments.redirect?id="+aid
+
+
+def _markdown(value):
+    # Escape markup from labels/notes; preserve contents and do not generate HTML.
+    s=str(value if value is not None else "—")
+    return s.replace("\\","\\\\").replace("<","&lt;").replace(">","&gt;").replace("|","\\|").replace("[","\\[").replace("]","\\]")
+
+
+def signal_body(method,sig,analysis):
+    from journal_charts import signal_levels,target_rr,MSK
+    levels=signal_levels(sig)
+    rr=target_rr(levels)
+    stamp=dt.datetime.fromtimestamp(sig.created_ts,MSK).strftime("%d.%m.%Y %H:%M:%S MSK")
+    setup=getattr(sig,"model_name_ru",getattr(sig,"setup_title_ru",""))
+    source=analysis.data.source_label
+    lines=[f"**{method} · {sig.asset} · {'LONG' if sig.direction==1 else 'SHORT'}**",
+           f"Время сигнала: {stamp}", f"ID бота: `{sig.signal_id}`",
+           "Статус: сигнал, исполнение не подтверждено.",
+           f"Источник анализа: {_markdown(source)}",
+           "", "| Уровень (источник анализа / спот) | Цена | R |","| --- | ---: | ---: |"]
+    for k,label,r in (("entry","Entry","—"),("sl","Stop Loss","−1"),("tp1","TP1",f"{rr[0]:.2f}"),
+                     ("tp2","TP2",f"{rr[1]:.2f}"),("tp3","TP3",f"{rr[2]:.2f}")):
+        lines.append(f"| {label} | {levels[k]:.2f} | {r} |")
+    fut=getattr(sig,"futures_stop_loss",None)
+    if fut is not None:
+        lines.append(f"\n**Фьючерсный SL из сигнала:** {fut:.2f} ({_markdown(sig.futures_source_label)}); базис {_markdown(sig.futures_basis)}. Entry и TP — исходные спотовые ориентиры, не подтверждённые цены исполнения.")
+    lines.extend(["", f"R:R по боту: {sig.rr_ratio}:1. Значения R в таблице рассчитаны по спотовым уровням.",
+                  f"Риск по боту: ${sig.risk_usd}; объём: {_markdown(sig.position_size_label)}.",
+                  f"Оценка: {sig.confidence_score}/100", f"Стратегия: {_markdown(setup)}",
+                  "", "## Логика сигнала"])
+    lines.extend("- "+_markdown(r) for r in sig.reasons_ru)
+    lines.extend("- "+_markdown(r) for r in getattr(sig,"ict_confirmations",[]))
+    sweep=getattr(analysis,"ict_sweeps_summary_ru",None)
+    if sweep: lines.append("- "+_markdown(sweep))
+    smt=getattr(analysis,"smt",None)
+    if smt: lines.append("- SMT: "+_markdown(smt.details_ru))
+    moat=getattr(analysis,"moat",None)
+    if moat: lines.append("- MOAT: "+_markdown(moat.state_ru))
+    trend=getattr(analysis,"neely_top_down_label",getattr(analysis,"top_down_summary_ru",""))
+    if trend: lines.append("- Top-Down: "+_markdown(trend))
+    lines.extend(["", "## Графики на момент сигнала", "Исходные свечи и разметка бота; графики исполнения фьючерса не подменяют спот. M5/M3: нет исходной волновой разметки."])
+    return "\n\n".join(lines[:6])+"\n"+"\n".join(lines[6:])
+
+
+def publish_signal(method,sig,analysis,cfg,*,original_png=None):
+    from journal_charts import capture_frames,render_chart
+    token,base,root,parent,hosts=cfg
+    api=YonoteAPI(token,base)
+    collection=verify_scope(api,method,parent,root)
+    name=signal_title(method,sig)
+    if find_existing(api,parent,name):
+        return "duplicate (no writes)"
+    # Generate all source charts before creating a document, reducing partial writes.
+    images=[("Original-bot",original_png)] if original_png is not None else []
+    for f in capture_frames(analysis,sig):
+        if not f.bars: continue
+        try:
+            images.append((f.name,render_chart(f,sig,method,analysis.data.source_label)))
+        except (ValueError,TypeError,ArithmeticError):
+            continue
+    body=signal_body(method,sig,analysis)
+    if original_png is None: body+="\n\nИсходный PNG бота недоступен."
+    missing=[f for f in ("D1","288m","H1","M15","M5","M3") if f not in {n for n,_ in images}]
+    if missing: body+="\n\nНедостаточно исходных свечей: "+", ".join(missing)
+    # Recheck after rendering, to reduce collisions with manually submitted MCP cards.
+    if find_existing(api,parent,name):
+        return "duplicate (no writes)"
+    # No automatic retry of this POST after a timeout; duplicate check guards later attempts.
+    doc=api.call("documents.create",{"title":name,"text":body,"collectionId":collection,
+                 "parentDocumentId":parent,"publish":True})["data"]
+    docid=doc["id"]
+    if doc.get("parentDocumentId")!=parent or doc.get("collectionId")!=collection:
+        raise ValueError("Created document outside expected scope; stopped")
+    links=[]
+    for frame,png in images:
+        url=upload_png(api,docid,f"VahaTrade-{frame}.png",png,hosts)
+        heading="Оригинальный график бота (Telegram)" if frame=="Original-bot" else frame
+        links.append(f"### {heading}\n\n![{frame}]({url})")
+    if links:
+        # Never overwrite existing content or update old journal entries.
+        api.call("documents.update",{"id":docid,"text":"\n\n".join(links),"append":True})
+    return f"created, {len(links)} charts"
+
+
+def _run():
+    while True:
+        method,sig,analysis,cfg,original_png=_queue.get()
+        try:
+            print("[VahaTrade] "+publish_signal(method,sig,analysis,cfg,original_png=original_png),flush=True)
+        except Exception as exc:
+            # Do not log request URLs, body, keys, or signed form credentials.
+            print(f"[VahaTrade] Journal delivery failed ({type(exc).__name__}); check the card before retry.",flush=True)
+        finally:
+            _queue.task_done()
+
+
+def enqueue_signal(method,sig,analysis,original_path=None):
+    """Call only from an already-registered fresh signal branch; never blocks scanner."""
+    global _worker
+    try:
+        cfg=_cfg()
+        if cfg is None: return
+        with _worker_lock:
+            if _worker is None or not _worker.is_alive():
+                _worker=threading.Thread(target=_run,name="vahatrade-journal",daemon=True)
+                _worker.start()
+        import copy
+        # The existing bot already rendered this exact PNG for Telegram. Copy bytes
+        # immediately so a later chart with the same filename cannot replace it.
+        original_png=None
+        if original_path is not None:
+            try:
+                from pathlib import Path
+                p=Path(original_path)
+                if p.stat().st_size<=8*1024*1024:
+                    data=p.read_bytes()
+                    if data.startswith(b"\x89PNG\r\n\x1a\n"): original_png=data
+            except OSError:
+                pass
+        _queue.put_nowait((method,copy.deepcopy(sig),copy.deepcopy(analysis),cfg,original_png))
+    except Exception as exc:
+        # Journaling is best-effort; it must not prevent Telegram or market scanning.
+        print(f"[VahaTrade] Journal enqueue skipped ({type(exc).__name__})",flush=True)

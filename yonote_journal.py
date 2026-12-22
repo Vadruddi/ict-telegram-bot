@@ -5,6 +5,7 @@ import datetime as dt
 import os
 import queue
 import threading
+import time
 from urllib.parse import urlparse
 
 _queue=queue.Queue(maxsize=8)
@@ -107,7 +108,13 @@ def upload_png(api,doc,name,png,hosts):
     location=redirect.headers["Location"]; parsed=urlparse(location)
     if parsed.scheme!="https" or parsed.hostname not in hosts or parsed.username or parsed.password or parsed.port not in (None,443):
         raise ValueError("Unapproved download host")
-    downloaded=requests.get(location,timeout=(5,35),allow_redirects=False)
+    for attempt in range(4):
+        try:
+            downloaded=requests.get(location,timeout=(5,35),allow_redirects=False)
+            if downloaded.status_code not in (404, 429, 500, 502, 503, 504): break
+        except requests.RequestException:
+            if attempt == 3: raise
+        if attempt < 3: time.sleep(2 ** attempt)
     if downloaded.status_code!=200 or hashlib.sha256(downloaded.content).digest()!=hashlib.sha256(png).digest():
         raise RuntimeError("Uploaded PNG verification failed")
     # Prefer Yonote's own stable reference. Do not embed a signed storage URL.

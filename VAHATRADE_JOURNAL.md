@@ -26,6 +26,8 @@ to Yonote. The opt-in is independent of the existing local MCP tunnel.
 
 ## Charts
 
+The first attachment is the exact original PNG the bot rendered for the Telegram signal (copied immediately, never regenerated). Then follow the six source charts. Seven images total when all inputs exist.
+
 Up to 150 source candles per frame D1, 288m, H1, M15, M5, M3. Original report
 labels, wave endpoints, FVG, sweeps and SMT text are included wherever the
 existing engine supplies them. The ICT engine returns reports but not wave

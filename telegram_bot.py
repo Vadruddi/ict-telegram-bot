@@ -302,8 +302,8 @@ class ICTBotService:
                 if sig is not None and can_open_new_signal(sig):
                     if allow_new:
                         register_new_signal(sig)
-                        enqueue_signal("ICT", sig, analysis)
                         cp = render_ict_chart(analysis, focus_tf="M15", override_signal=sig)
+                        enqueue_signal("ICT", sig, analysis, cp)
                         msg_html = format_signal_message_html(sig, analysis)
                         self.log(f"СИГНАЛ {sig.asset} {sig.direction_str} @ {sig.entry_price} | SL {sig.stop_loss} | TP3 {sig.tp3}")
                         if has_subs:
@@ -675,10 +675,12 @@ class ICTBotService:
                     a = self.run_single_asset_analysis(asset)
                     if a.signal:
                         found = True
-                        if can_open_new_signal(a.signal):
+                        journal_new = can_open_new_signal(a.signal)
+                        if journal_new:
                             register_new_signal(a.signal)
-                            enqueue_signal("ICT", a.signal, a)
                         cp = render_ict_chart(a, focus_tf="M15", override_signal=a.signal)
+                        if journal_new:
+                            enqueue_signal("ICT", a.signal, a, cp)
                         entry_kb = self._build_bingx_entry_keyboard(a.signal, a)
                         self.send_photo(chat_id, cp, caption_html=format_signal_message_html(a.signal, a), reply_markup=entry_kb)
                 except Exception as e:

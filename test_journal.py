@@ -95,6 +95,20 @@ class JournalTests(unittest.TestCase):
             url=yj.upload_png(api,"doc","test.png",b"png",{"storage.example"})
         self.assertEqual(url,"https://yonote.example/api/attachments.redirect?id="+aid)
         self.assertNotIn("headers",post.call_args_list[0].kwargs)
+    def test_original_png_first_and_same_bytes(self):
+        raw=b"original-bot-png"
+        d=N(source_label="spot"); api=Mock()
+        api.call.side_effect=[{"data":{"id":"p","title":"ICT","parentDocumentId":"r","collectionId":"c"}},
+            {"data":{"id":"r","title":"VahaTrade Signals","parentDocumentId":None,"collectionId":"c"}},
+            {"data":[]},{"data":[]},{"data":{"id":"new","parentDocumentId":"p","collectionId":"c"}},{"data":{}}]
+        f=ch.Frame("M15",900,bars(20,900),[],[],[],[],"demo")
+        with patch.object(yj,"YonoteAPI",return_value=api),patch.object(ch,"capture_frames",return_value=[f]),\
+             patch.object(ch,"render_chart",return_value=b"new-render"),patch.object(yj,"upload_png",return_value="https://example/image") as upload:
+            result=yj.publish_signal("ICT",sig(),N(data=d),("token","base","r","p",{"storage"}),original_png=raw)
+        self.assertEqual(result,"created, 2 charts")
+        self.assertEqual(upload.call_args_list[0].args[3],raw)
+        self.assertEqual(upload.call_args_list[1].args[3],b"new-render")
+        self.assertLess(api.call.call_args_list[-1].args[1]["text"].find("Original"),api.call.call_args_list[-1].args[1]["text"].find("M15"))
     def test_create_and_attach_use_selected_parent(self):
         d=N(source_label="spot")
         sig0=sig()

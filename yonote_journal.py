@@ -161,7 +161,7 @@ def signal_body(method,sig,analysis):
     return "\n\n".join(lines[:6])+"\n"+"\n".join(lines[6:])
 
 
-def publish_signal(method,sig,analysis,cfg):
+def publish_signal(method,sig,analysis,cfg,*,original_png=None):
     from journal_charts import capture_frames,render_chart
     token,base,root,parent,hosts=cfg
     api=YonoteAPI(token,base)
@@ -170,7 +170,7 @@ def publish_signal(method,sig,analysis,cfg):
     if find_existing(api,parent,name):
         return "duplicate (no writes)"
     # Generate all source charts before creating a document, reducing partial writes.
-    images=[]
+    images=[("Original-bot",original_png)] if original_png is not None else []
     for f in capture_frames(analysis,sig):
         if not f.bars: continue
         try:
@@ -178,6 +178,7 @@ def publish_signal(method,sig,analysis,cfg):
         except (ValueError,TypeError,ArithmeticError):
             continue
     body=signal_body(method,sig,analysis)
+    if original_png is None: body+="\n\nИсходный PNG бота недоступен."
     missing=[f for f in ("D1","288m","H1","M15","M5","M3") if f not in {n for n,_ in images}]
     if missing: body+="\n\nНедостаточно исходных свечей: "+", ".join(missing)
     # Recheck after rendering, to reduce collisions with manually submitted MCP cards.
@@ -192,7 +193,8 @@ def publish_signal(method,sig,analysis,cfg):
     links=[]
     for frame,png in images:
         url=upload_png(api,docid,f"VahaTrade-{frame}.png",png,hosts)
-        links.append(f"### {frame}\n\n![{frame}]({url})")
+        heading="Оригинальный график бота (Telegram)" if frame=="Original-bot" else frame
+        links.append(f"### {heading}\n\n![{frame}]({url})")
     if links:
         # Never overwrite existing content or update old journal entries.
         api.call("documents.update",{"id":docid,"text":"\n\n".join(links),"append":True})
@@ -201,9 +203,9 @@ def publish_signal(method,sig,analysis,cfg):
 
 def _run():
     while True:
-        method,sig,analysis,cfg=_queue.get()
+        method,sig,analysis,cfg,original_png=_queue.get()
         try:
-            print("[VahaTrade] "+publish_signal(method,sig,analysis,cfg),flush=True)
+            print("[VahaTrade] "+publish_signal(method,sig,analysis,cfg,original_png=original_png),flush=True)
         except Exception as exc:
             # Do not log request URLs, body, keys, or signed form credentials.
             print(f"[VahaTrade] Journal delivery failed ({type(exc).__name__}); check the card before retry.",flush=True)
@@ -211,7 +213,7 @@ def _run():
             _queue.task_done()
 
 
-def enqueue_signal(method,sig,analysis):
+def enqueue_signal(method,sig,analysis,original_path=None):
     """Call only from an already-registered fresh signal branch; never blocks scanner."""
     global _worker
     try:
@@ -222,7 +224,19 @@ def enqueue_signal(method,sig,analysis):
                 _worker=threading.Thread(target=_run,name="vahatrade-journal",daemon=True)
                 _worker.start()
         import copy
-        _queue.put_nowait((method,copy.deepcopy(sig),copy.deepcopy(analysis),cfg))
+        # The existing bot already rendered this exact PNG for Telegram. Copy bytes
+        # immediately so a later chart with the same filename cannot replace it.
+        original_png=None
+        if original_path is not None:
+            try:
+                from pathlib import Path
+                p=Path(original_path)
+                if p.stat().st_size<=8*1024*1024:
+                    data=p.read_bytes()
+                    if data.startswith(b"\x89PNG\r\n\x1a\n"): original_png=data
+            except OSError:
+                pass
+        _queue.put_nowait((method,copy.deepcopy(sig),copy.deepcopy(analysis),cfg,original_png))
     except Exception as exc:
         # Journaling is best-effort; it must not prevent Telegram or market scanning.
         print(f"[VahaTrade] Journal enqueue skipped ({type(exc).__name__})",flush=True)

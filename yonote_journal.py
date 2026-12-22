@@ -186,7 +186,7 @@ def publish_signal(method,sig,analysis,cfg,*,original_png=None):
             continue
     body=signal_body(method,sig,analysis)
     if original_png is None: body+="\n\nИсходный PNG бота недоступен."
-    missing=[f for f in ("D1","288m","H1","M15","M5","M3") if f not in {n for n,_ in images}]
+    missing=[f for f in ("288m","H1","M15","M5","M3") if f not in {n for n,_ in images}]
     if missing: body+="\n\nНедостаточно исходных свечей: "+", ".join(missing)
     # Recheck after rendering, to reduce collisions with manually submitted MCP cards.
     if find_existing(api,parent,name):

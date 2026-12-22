@@ -61,7 +61,7 @@ class ChartTests(unittest.TestCase):
         point=next(p for p in original.points if p.timestamp<=sig().created_ts)
         report=N(primary_pattern=N(labels=[(point.time_unit,point.price,":F3")]))
         frames=ch.capture_frames(N(data=data,neo_m15=report),sig())
-        self.assertIn((point.timestamp,point.price,":F3"),frames[3].labels)
+        self.assertIn((point.timestamp,point.price,":F3"),next(f for f in frames if f.name == "M15").labels)
 class JournalTests(unittest.TestCase):
     def test_no_network_without_opt_in(self):
         with patch.dict(os.environ,{},clear=True),patch.object(yj,'_queue') as q:

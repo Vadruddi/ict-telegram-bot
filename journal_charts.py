@@ -9,9 +9,9 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
 
-FRAMES = {"D1":86400, "288m":17280, "H1":3600, "M15":900, "M5":300, "M3":180}
+FRAMES = {"288m":17280, "H1":3600, "M15":900, "M5":300, "M3":180}
 NATIVE = {
-    "D1":("d1","h1",34), "288m":("288m","m15",38),
+    "288m":("288m","m15",38),
     "H1":("h1","m5",44), "M15":("m15","m1",44),
 }
 MSK = dt.timezone(dt.timedelta(hours=3))
@@ -148,7 +148,7 @@ def _trim(text,n):
     return text if len(text)<=n else text[:n-1]+"…"
 
 
-def render_chart(frame,sig,method,source):
+def render_chart(frame,sig,method,source,*,stop=None):
     from PIL import Image, ImageDraw
     levels=signal_levels(sig)
     ratios=target_rr(levels)
@@ -161,7 +161,7 @@ def render_chart(frame,sig,method,source):
     draw=ImageDraw.Draw(im)
     fg="#e1e9f2"; faint="#a9bacd"; grid="#29374a"; turquoise="#32d2b0"; red="#ff6b79"; gold="#f4c864"; green="#69d99e"
     title=_font(34,True); sub=_font(20); normal=_font(18); small=_font(15); bold=_font(19,True)
-    stamp=dt.datetime.fromtimestamp(sig.created_ts,MSK)
+    stamp=dt.datetime.fromtimestamp(stop["observed"] if stop else sig.created_ts,MSK)
     draw.text((32,24),f"{sig.asset}  /  {frame.name}  /  {'LONG' if sig.direction==1 else 'SHORT'}",font=title,fill=fg)
     draw.text((32,73),_trim(f"{method}   •   Original analysis feed: {source}   •   {len(bars)} candles   •   MSK (UTC+3)",130),font=sub,fill=faint)
     draw.text((32,108),_trim(frame.note,145),font=normal,fill=gold)
@@ -175,7 +175,7 @@ def render_chart(frame,sig,method,source):
         return float(i)+min(0.9,max(0.,(ts-times[i])/frame.seconds))
     step=(right-left)/(len(bars)+14)
     def x(i): return left+(i+.5)*step
-    signal_i=min(len(bars)+3.,len(bars)-1+max(0.,(sig.created_ts-last)/frame.seconds))
+    signal_i=min(len(bars)+3.,len(bars)-1+max(0.,((stop["observed"] if stop else sig.created_ts)-last)/frame.seconds))
     sx=x(signal_i)
     endx=right-8
     visible=lambda ts: first<=ts<=sig.created_ts
@@ -250,10 +250,14 @@ def render_chart(frame,sig,method,source):
         draw.rounded_rectangle((right+34,row-16,W-18,row+16),radius=5,fill="#1c2a3b",outline=col,width=1)
         draw.text((right+43,row),txt,font=bold,fill=col,anchor="lm")
     for yy in range(top,bottom,14):draw.line((sx,yy,sx,min(yy+7,bottom)),fill=gold,width=2)
-    draw.text((sx,bottom+46),"Signal "+stamp.strftime("%H:%M"),font=bold,fill=gold,anchor="mt")
+    draw.text((sx,bottom+46),("Stop " if stop else "Signal ")+stamp.strftime("%H:%M"),font=bold,fill=gold,anchor="mt")
     dts=stamp.strftime("%d.%m.%Y %H:%M:%S")
     summary=f"Signal: {dts} MSK  |  Log2 price scale"
     summary+=f"  |  Planned spot R: {ratios[0]:.2f} / {ratios[1]:.2f} / {ratios[2]:.2f}"
+    if stop:
+        hit = stop["exit_price"]
+        draw.ellipse((sx-7,y(hit)-7,sx+7,y(hit)+7),fill=red,outline=fg,width=2)
+        summary=f"STOP observed {dts} MSK  |  Exit {hit:.2f}  |  {stop['pnl']:+.2f}R"
     draw.text((32,929),summary,font=sub,fill=fg)
     footer=("Futures SL (bot): "+f"{fut:.2f}"+" • separate price basis; not plotted on source chart" if fut is not None
             else "No separate futures stop published by bot.")

@@ -13,6 +13,7 @@ import time
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
+from journal_stops import save_stop, start_stop_worker
 from config import DB_PATH
 from ict_engine import FullICTAnalysis, ICTTradeSignal
 
@@ -265,6 +266,7 @@ def close_active_trade_manually(asset: str) -> bool:
 
 
 def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent]:
+    start_stop_worker(DB_PATH)
     trades = get_active_trades(analysis.data.asset)
     if not trades:
         return []
@@ -316,6 +318,7 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
                         "UPDATE signal_history SET closed_price = ?, final_status = ?, closed_ts = ?, realized_r = ? WHERE signal_id = ?",
                         (tr.current_stop, st, time.time(), real_r, tr.signal_id),
                     )
+                    save_stop(conn, "ICT", tr, analysis, st, real_r)
                     events.append(ProtectionEvent(tr.signal_id, asset, "STOP_HIT", msg))
                     continue
 

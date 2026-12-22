@@ -10,7 +10,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY config.py data_feed.py wave_chart.py neowave_engine.py ict_engine.py bingx_trader.py chart_renderer.py profit_protection.py telegram_bot.py main.py journal_charts.py yonote_journal.py ./
+COPY config.py data_feed.py wave_chart.py neowave_engine.py ict_engine.py bingx_trader.py chart_renderer.py profit_protection.py telegram_bot.py main.py journal_charts.py yonote_journal.py journal_stops.py ./
 
 ENV PYTHONUNBUFFERED=1
 ENV PORT=7860

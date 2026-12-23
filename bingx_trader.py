@@ -760,17 +760,17 @@ def execute_order_plan(plan: OrderPlan) -> ExecutionResult:
         tps_ok = 0
         tp_ids: Dict[str, str] = {"TP1": "", "TP2": "", "TP3": ""}
         tp_prices: Dict[str, float] = {}
-        # Пересчитываем доли под фактический filled_qty, если был небольшой разброс округления
+        # Пересчитываем доли под фактический filled_qty (для обоих режимов: 2 TP и 3 TP!), если был небольшой разброс округления
         tp_slices = split_take_profit_qtys(
             filled_qty,
-            plan.tp_slices[0].price if len(plan.tp_slices) >= 1 else avg_price,
-            plan.tp_slices[1].price if len(plan.tp_slices) >= 2 else avg_price,
-            plan.tp_slices[2].price if len(plan.tp_slices) >= 3 else avg_price,
+            plan.fut_tp1 if plan.fut_tp1 > 0 else (plan.tp_slices[0].price if plan.tp_slices else avg_price),
+            plan.fut_tp2 if plan.fut_tp2 > 0 else (plan.tp_slices[1].price if len(plan.tp_slices) >= 2 else avg_price),
+            plan.fut_tp3 if plan.fut_tp3 > 0 else (plan.tp_slices[-1].price if plan.tp_slices else avg_price),
             plan.qty_precision,
             plan.min_qty,
             plan.min_usdt,
             avg_price,
-        ) if len(plan.tp_slices) == 3 and abs(filled_qty - plan.total_qty) > 10 ** (-plan.qty_precision) else plan.tp_slices
+        ) if len(plan.tp_slices) >= 2 and abs(filled_qty - plan.total_qty) > 10 ** (-plan.qty_precision) else plan.tp_slices
 
         for slc in tp_slices:
             tp_prices[slc.label] = slc.price
@@ -834,8 +834,13 @@ def execute_order_plan(plan: OrderPlan) -> ExecutionResult:
             if sl_ok
             else f"🚨 <b>ВНИМАНИЕ! СТОП НЕ ВЫСТАВИЛСЯ — ПОСТАВЬТЕ ВРУЧНУЮ ({_fmt_prec(plan.fut_sl, plan.price_precision)})!</b>\n<code>{html.escape(sl_err)}</code>"
         )
+        is_two_tp_exec = abs(plan.fut_tp3 - plan.fut_tp2) < 1e-8
         be_footer = (
-            "🛡 <i>Авто-БУ включён: бот сам переведёт стоп в БУ после TP1, на TP1 после TP2 и очистит ордера после закрытия.</i>"
+            (
+                "🛡 <i>Авто-БУ включён: бот сам переведёт стоп в БУ (+0.12%) после TP1 (50%) и очистит ордера после закрытия.</i>"
+                if is_two_tp_exec
+                else "🛡 <i>Авто-БУ включён: бот сам переведёт стоп в БУ после TP1, на TP1 после TP2 и очистит ордера после закрытия.</i>"
+            )
             if is_auto_be_enabled()
             else "<i>Авто-БУ выключен — трейлинг и перевод в БУ вы ведёте вручную в приложении BingX.</i>"
         )

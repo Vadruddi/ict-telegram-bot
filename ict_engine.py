@@ -42,6 +42,23 @@ class RiverChannel:
     south_bank: float
     position_in_river_pct: float
     zone_ru: str
+    u_start: int = 0
+    u_end: int = 1
+    south_log_start: float = 0.0
+    south_log_end: float = 0.0
+
+    def bounds_at_unit(self, u: int) -> Tuple[float, float, float, float, float]:
+        """Возвращает (south, lower_eh, center, upper_eh, north) в ценах для точки времени u."""
+        frac = 1.0 if self.u_end == self.u_start else (u - self.u_start) / (self.u_end - self.u_start)
+        s_log = self.south_log_start + frac * (self.south_log_end - self.south_log_start)
+        w = self.width_log2
+        return (
+            from_log2(s_log),
+            from_log2(s_log + 0.25 * w),
+            from_log2(s_log + 0.50 * w),
+            from_log2(s_log + 0.75 * w),
+            from_log2(s_log + 1.00 * w),
+        )
 
 
 @dataclass
@@ -51,6 +68,7 @@ class MOATProfile:
     nearest_support_zone: Optional[Tuple[float, float]]
     nearest_resistance_zone: Optional[Tuple[float, float]]
     in_fast_vacuum: bool
+    dense_zones: List[Tuple[float, float, float]] = field(default_factory=list)
 
 
 @dataclass
@@ -178,6 +196,10 @@ class FullICTAnalysis:
     regime_ru: str = "Боковик (Range)"
     pd_zone_ru: str = "Баланс 50%"
     closed_m15_ts: int = 0
+    chart_d1: Optional[WaveChart] = None
+    chart_288m: Optional[WaveChart] = None
+    chart_h1: Optional[WaveChart] = None
+    chart_m15: Optional[WaveChart] = None
 
 
 def _closed_bars(bars: List[Bar], period_sec: int, now_ts: float) -> List[Bar]:
@@ -288,6 +310,160 @@ def detect_causal_swings(bars: List[Bar], window: int = 4) -> List[SwingPoint]:
         else:
             alt.append(sp)
     return alt
+
+
+def _compute_ao_series(bars: List[Bar]) -> List[float]:
+    """Каузальный Awesome Oscillator (SMA 5 - SMA 34 от медианной цены свечи) без перерисовки."""
+    med = [(b.high + b.low) * 0.5 for b in bars]
+    n = len(med)
+    ao = [0.0] * n
+    s5 = 0.0
+    s34 = 0.0
+    for i in range(n):
+        s5 += med[i]
+        s34 += med[i]
+        if i >= 5:
+            s5 -= med[i - 5]
+        if i >= 34:
+            s34 -= med[i - 34]
+        if i >= 33:
+            ao[i] = (s5 / 5.0) - (s34 / 34.0)
+    return ao
+
+
+def detect_wave3_entry_m15(bars: List[Bar], swing_win: int = 3) -> Optional[WaveStructureSetup]:
+    """
+    Охотник на старт 3-й волны (связка Волна 1 -> Волна 2 -> вход в Волну 3) по закрытым свечам M15:
+      1) Волна 1 (W0 -> W1 >= 1.8*ATR) пробила нулевую линию AO (реальный импульс, а не коррекция).
+      2) Волна 2 (W1 -> W2) откатила на 38.2%..78.6%, НЕ нарушив старт Волны 1 (железное правило №1).
+      3) На откате Волны 2 гистограмма AO разгрузилась (< 55% пика W1) + средний объём в Волне 2 снизился.
+      4) Закрытая свеча развернулась в сторону 3-й волны с разворотом столбца AO и ценой до вершины W1.
+    """
+    sl = bars[-110:]
+    if len(sl) < 40:
+        return None
+    atr = _compute_atr(sl, 14)
+    if atr <= 0:
+        return None
+
+    ao = _compute_ao_series(sl)
+    swings = detect_causal_swings(sl, window=swing_win)
+    if len(swings) < 2:
+        return None
+
+    last_b = sl[-1]
+    prev_b = sl[-2]
+    cur_i = len(sl) - 1
+
+    pairs: List[Tuple[SwingPoint, SwingPoint]] = [(swings[-2], swings[-1])]
+    if len(swings) >= 3:
+        pairs.append((swings[-3], swings[-2]))
+
+    for sp0, sp1 in pairs:
+        bars_since_w1 = cur_i - sp1.index
+        if not (3 <= bars_since_w1 <= 34):
+            continue
+
+        # Бычья связка Волна 1 -> Волна 2 -> старт бычьей 3-й волны
+        if sp0.kind == -1 and sp1.kind == 1 and sp1.price > sp0.price:
+            w1_len = sp1.price - sp0.price
+            if w1_len < 1.8 * atr:
+                continue
+            post_w1 = sl[sp1.index + 1 :]
+            if len(post_w1) < 2:
+                continue
+            min_rel = min(range(len(post_w1)), key=lambda k: post_w1[k].low)
+            w2_idx = sp1.index + 1 + min_rel
+            w2_price = post_w1[min_rel].low
+            if w2_price <= sp0.price:
+                continue
+            if not (1 <= (cur_i - w2_idx) <= 8):
+                continue
+            retr = (sp1.price - w2_price) / w1_len
+            if not (0.382 <= retr <= 0.786):
+                continue
+            if not (last_b.close > last_b.open and last_b.close > prev_b.high and last_b.close < sp1.price):
+                continue
+
+            ao_peak = max(ao[sp0.index : sp1.index + 1])
+            ao_min = min(ao[sp1.index : cur_i + 1])
+            if not (ao_peak > 0.0 and ao_min < ao_peak * 0.55 and ao[cur_i] > ao[cur_i - 1]):
+                continue
+
+            vols_w1 = [sl[k].volume for k in range(sp0.index, sp1.index + 1) if sl[k].volume > 0]
+            vols_w2 = [sl[k].volume for k in range(sp1.index + 1, w2_idx + 1) if sl[k].volume > 0]
+            if vols_w1 and vols_w2:
+                avg_v1 = sum(vols_w1) / len(vols_w1)
+                avg_v2 = sum(vols_w2) / len(vols_w2)
+                if avg_v2 >= avg_v1 * 0.95:
+                    continue
+
+            t1 = sp1.price
+            t2 = max(w2_price + 1.000 * w1_len, t1 * 1.002)
+            t3 = max(w2_price + 1.618 * w1_len, t2 * 1.002)
+            return WaveStructureSetup(
+                direction=1,
+                setup_code="WAVE_3_ENTRY",
+                title_ru="Гибрид: Вход в 3-ю волну (импульс 1-2 + AO) + SMT/FVG",
+                reason_ru=(
+                    f"Сформирована связка Волна 1–2 на M15 (откат {retr*100:.0f}% на снижении объёма, "
+                    f"разгрузка и разворот импульса AO вверх) — старт 3-й волны к 1.618×."
+                ),
+                invalidation=w2_price,
+                stop_basis_ru="за дном 2-й волны (M15)",
+                fib_targets=[t1, t2, t3],
+            )
+
+        # Медвежья связка Волна 1 -> Волна 2 -> старт медвежьей 3-й волны
+        if sp0.kind == 1 and sp1.kind == -1 and sp0.price > sp1.price:
+            w1_len = sp0.price - sp1.price
+            if w1_len < 1.8 * atr:
+                continue
+            post_w1 = sl[sp1.index + 1 :]
+            if len(post_w1) < 2:
+                continue
+            max_rel = max(range(len(post_w1)), key=lambda k: post_w1[k].high)
+            w2_idx = sp1.index + 1 + max_rel
+            w2_price = post_w1[max_rel].high
+            if w2_price >= sp0.price:
+                continue
+            if not (1 <= (cur_i - w2_idx) <= 8):
+                continue
+            retr = (w2_price - sp1.price) / w1_len
+            if not (0.382 <= retr <= 0.786):
+                continue
+            if not (last_b.close < last_b.open and last_b.close < prev_b.low and last_b.close > sp1.price):
+                continue
+
+            ao_trough = min(ao[sp0.index : sp1.index + 1])
+            ao_max = max(ao[sp1.index : cur_i + 1])
+            if not (ao_trough < 0.0 and ao_max > ao_trough * 0.55 and ao[cur_i] < ao[cur_i - 1]):
+                continue
+
+            vols_w1 = [sl[k].volume for k in range(sp0.index, sp1.index + 1) if sl[k].volume > 0]
+            vols_w2 = [sl[k].volume for k in range(sp1.index + 1, w2_idx + 1) if sl[k].volume > 0]
+            if vols_w1 and vols_w2:
+                avg_v1 = sum(vols_w1) / len(vols_w1)
+                avg_v2 = sum(vols_w2) / len(vols_w2)
+                if avg_v2 >= avg_v1 * 0.95:
+                    continue
+
+            t1 = sp1.price
+            t2 = min(w2_price - 1.000 * w1_len, t1 * 0.998)
+            t3 = min(w2_price - 1.618 * w1_len, t2 * 0.998)
+            return WaveStructureSetup(
+                direction=-1,
+                setup_code="WAVE_3_ENTRY",
+                title_ru="Гибрид: Вход в 3-ю волну (импульс 1-2 + AO) + SMT/FVG",
+                reason_ru=(
+                    f"Сформирована связка Волна 1–2 на M15 (откат {retr*100:.0f}% на снижении объёма, "
+                    f"разгрузка и разворот импульса AO вниз) — старт 3-й волны к 1.618×."
+                ),
+                invalidation=w2_price,
+                stop_basis_ru="за вершиной 2-й волны (M15)",
+                fib_targets=[t1, t2, t3],
+            )
+    return None
 
 
 def detect_wave_structure_m15(bars: List[Bar], swing_window: int = 4, fib_tol: float = 0.20) -> Optional[WaveStructureSetup]:
@@ -520,8 +696,20 @@ def _build_targets_2_or_3_tp(
     far_r = 3.25
     if fib_targets and len(fib_targets) == 3:
         r3_fib = (direction * (fib_targets[2] - entry)) / risk_d
-        if r3_fib >= 1.5:
-            far_r = min(3.40, max(2.20, r3_fib))
+        if r3_fib >= 1.50:
+            far_r = min(3.40, r3_fib)
+
+    # Привязка к ближайшему старшему пулу ликвидности (если пул стоит чуть ближе расчётной цели — в зоне 90%..102% от неё,
+    # подтягиваем финальный тейк прямо перед пулом, чтобы лимитный ордер гарантированно исполнился!)
+    pools = sorted(
+        set(_find_liquidity_pools(bars_m15, direction, entry, window=3) + _find_liquidity_pools(bars_h1, direction, entry, window=3)),
+        reverse=(direction == -1),
+    )
+    for p in pools:
+        rp = (direction * (p - direction * (atr_m15 * 0.08) - entry)) / risk_d
+        if max(1.50, far_r * 0.90) <= rp <= far_r * 1.02:
+            far_r = rp
+            break
 
     # Проверяем, не ограничивает ли путь мощный встречный H1 FVG
     for fz in opp_fvgs:
@@ -597,6 +785,7 @@ def _compute_river_channel(chart: WaveChart, current_price: float) -> RiverChann
     width = max(hi_r - lo_r, 1e-5)
 
     u_start, u_end = pts[0].time_unit, pts[-1].time_unit
+    south_start = (slope * u_start + inter) + lo_r
     south_end = (slope * u_end + inter) + lo_r
     pos_pct = ((to_log2(current_price) - south_end) / width) * 100.0
 
@@ -622,6 +811,7 @@ def _compute_river_channel(chart: WaveChart, current_price: float) -> RiverChann
         from_log2(south_end + width), from_log2(south_end + 0.75 * width),
         from_log2(south_end + 0.50 * width), from_log2(south_end + 0.25 * width),
         from_log2(south_end), round(pos_pct, 1), zone_ru,
+        u_start, u_end, south_start, south_end,
     )
 
 
@@ -688,13 +878,18 @@ def _compute_moat(data: ICTAssetData) -> MOATProfile:
     in_vac = nw[cur_b] <= 0.35
 
     dense: List[Tuple[float, float]] = []
+    dense_with_int: List[Tuple[float, float, float]] = []
     i = 0
     while i < bins:
         if nw[i] >= 0.62:
             j = i
             while j + 1 < bins and nw[j + 1] >= 0.58:
                 j += 1
-            dense.append((from_log2(min_log + i * step), from_log2(min_log + (j + 1) * step)))
+            lo_p = from_log2(min_log + i * step)
+            hi_p = from_log2(min_log + (j + 1) * step)
+            peak = max(nw[i : j + 1])
+            dense.append((lo_p, hi_p))
+            dense_with_int.append((lo_p, hi_p, peak))
             i = j + 1
         else:
             i += 1
@@ -722,7 +917,7 @@ def _compute_moat(data: ICTAssetData) -> MOATProfile:
         st = f"Вакуум ордеров ({osc:.0f}/100)"
     else:
         st = f"Баланс внутри зоны ордеров ({osc:.0f}/100)"
-    return MOATProfile(osc, st, sups[-1] if sups else None, ress[0] if ress else None, in_vac)
+    return MOATProfile(osc, st, sups[-1] if sups else None, ress[0] if ress else None, in_vac, dense_with_int)
 
 
 # =====================================================================
@@ -805,7 +1000,7 @@ def detect_sweeps(bars: List[Bar], tf: str, lookback: int = 24, recent_n: int = 
     return None
 
 
-def detect_fvgs(bars: List[Bar], tf: str) -> List[FVGZone]:
+def detect_fvgs(bars: List[Bar], tf: str, bars_are_closed: bool = False) -> List[FVGZone]:
     """
     Находит ТОЛЬКО свежие, НЕоттестированные и НЕперекрытые 3-свечные имбалансы FVG (BISI / SIBI):
     - Если любая последующая закрытая свеча оттестировала зону хотя бы до середины 50% (CE)
@@ -819,7 +1014,7 @@ def detect_fvgs(bars: List[Bar], tf: str) -> List[FVGZone]:
     for i in range(2, len(win)):
         b0, b1, b2 = win[i - 2], win[i - 1], win[i]
         later = win[i + 1:]
-        closed_later = later[:-1] if later else []
+        closed_later = later if bars_are_closed else (later[:-1] if later else [])
         last_b = later[-1] if later else None
 
         # Бычий FVG [b0.high .. b2.low]
@@ -954,13 +1149,13 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
     # 3. ВСПОМОГАТЕЛЬНЫЕ ФИЛЬТРЫ (ТОЛЬКО SMT + ИМБАЛАНСЫ FVG + ЗОНЫ ЛИКВИДНОСТИ)
     smt = compute_smt(closed_data)
     sweeps: List[SweepInfo] = []
-    fvgs_h1 = detect_fvgs(bars_h1, "H1")
-    fvgs_m15 = detect_fvgs(bars_m15, "M15")
+    fvgs_h1 = detect_fvgs(bars_h1, "H1", bars_are_closed=True)
+    fvgs_m15 = detect_fvgs(bars_m15, "M15", bars_are_closed=True)
 
-    # 4. ГЛАВНОЕ ЯДРО (Вариант 1, проверен 60-дневным Walk-Forward):
-    #    Приоритет 1: Подтверждённые волновые структуры M15 (коррекция A-B-C и 5-волновой импульс, без перерисовки)
-    #    Приоритет 2: Поток канала H1 (откат Bargain Hunters по тренду на закрытой M15)
-    #    (Убыточный M15 Type 1 удалён по итогам 60-дневного теста!)
+    # 4. ГЛАВНОЕ ЯДРО (Вариант 1 + Охотник на 3-ю волну, проверены 60-дневным Walk-Forward):
+    #    Приоритет 1: Связка Волна 1-2 -> старт 3-й волны (AO + снижение объёма в Волне 2, без перерисовки)
+    #    Приоритет 2: Подтверждённые волновые структуры M15 (коррекция A-B-C и 5-волновой импульс)
+    #    Приоритет 3: Поток канала H1 (откат Bargain Hunters по тренду на закрытой M15)
     candidate_dir = 0
     setup_code = ""
     score = 0.0
@@ -974,7 +1169,8 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
     if regime.code in ("CHOP", "SQUEEZE"):
         block_reason_ru = f"пауза по режиму рынка: {regime.label_ru} (ER {regime.er_20:.2f})"
     else:
-        wave_setup = detect_wave_structure_m15(bars_m15, swing_window=4)
+        w3_setup = detect_wave3_entry_m15(bars_m15, swing_win=3)
+        wave_setup = w3_setup if w3_setup is not None else detect_wave_structure_m15(bars_m15, swing_window=4)
         if wave_setup is not None:
             candidate_dir = wave_setup.direction
             setup_code = wave_setup.setup_code
@@ -982,7 +1178,7 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
             raw_inval = wave_setup.invalidation
             default_stop_basis = wave_setup.stop_basis_ru
             fib_targets = wave_setup.fib_targets
-            score = 62.0
+            score = 66.0 if setup_code == "WAVE_3_ENTRY" else 62.0
             reasons.append(wave_setup.reason_ru)
 
         m15_last_mono = chart_m15.monowaves[-1] if chart_m15.monowaves else None
@@ -1102,11 +1298,16 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
 
     # 7. СТРУКТУРНЫЙ СТОП-ЛОСС (M15) + АДАПТИВНАЯ СЕТКА 2 TP / 3 TP
     if candidate_dir != 0 and bars_m15:
+        atr_cur = _compute_atr(bars_m15, 14) or (cur_p * 0.002)
+        live_p = _round_p(data.asset, data.last_price)
+        # Если живая цена рядом с закрытием M15 (свежий бар), строим уровни прямо от неё, чтобы R:R был 100% точным!
+        entry_ref = live_p if abs(live_p - cur_p) <= atr_cur * 0.45 else _round_p(data.asset, cur_p)
+
         sl_res = _pick_structural_stop_m15(
             asset=data.asset,
             bars_m15=bars_m15,
             direction=candidate_dir,
-            entry=cur_p,
+            entry=entry_ref,
             wave_inval=raw_inval,
             default_basis=default_stop_basis,
             is_river_pullback=(setup_code == "RIVER_PULLBACK"),
@@ -1120,7 +1321,7 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
             tp_res = _build_targets_2_or_3_tp(
                 asset=data.asset,
                 direction=candidate_dir,
-                entry=cur_p,
+                entry=entry_ref,
                 sl=stop_loss,
                 bars_m15=bars_m15,
                 bars_h1=bars_h1,
@@ -1132,11 +1333,7 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
                 candidate_dir = 0
             else:
                 tp_mode, tp1, tp2, tp3 = tp_res
-                # Используем актуальную рыночную цену входа, если она не сломала стоп и не ушла за TP1
-                entry_live = _round_p(data.asset, data.last_price)
-                if (entry_live - stop_loss) * candidate_dir <= 0 or (tp1 - entry_live) * candidate_dir <= 0:
-                    entry_live = _round_p(data.asset, cur_p)
-
+                entry_live = entry_ref
                 risk_d = abs(entry_live - stop_loss)
                 rr = round(abs(tp3 - entry_live) / max(risk_d, 1e-9), 2)
 
@@ -1232,4 +1429,8 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
         regime_ru=regime.label_ru,
         pd_zone_ru=pd_zone_ru,
         closed_m15_ts=closed_m15_ts,
+        chart_d1=chart_d1,
+        chart_288m=chart_288m,
+        chart_h1=chart_h1,
+        chart_m15=chart_m15,
     )

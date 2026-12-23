@@ -29,7 +29,7 @@ from bingx_trader import (
     manage_open_bingx_trades,
     prepare_order_plan,
 )
-from chart_renderer import render_ict_chart
+from chart_renderer import render_ict_chart, render_wave_chart
 from config import load_settings, register_chat_id, save_settings, update_setting
 from data_feed import fetch_btc_with_eth_smt, fetch_eth_with_btc_smt, fetch_gold_with_silver_smt
 from ict_engine import FullICTAnalysis, ICTTradeSignal, analyze_ict_full, is_gold_forex_weekend
@@ -300,22 +300,31 @@ class ICTBotService:
                     self.log(f"[Alert {asset}] Сработал для {t_cid}")
                     self.send_text(t_cid, al_html, reply_markup=MAIN_REPLY_KEYBOARD)
 
-                # 3. Новые сигналы — строго ОДИН раз на новой закрытой свече M15!
+                # 3. Новые сигналы — строго ОДИН раз на СВЕЖЕЙ закрытой свече M15 (не старше 3.5 мин после закрытия,
+                #    чтобы при перезапуске сервера посреди 15-минутки не прилетел запоздалый сигнал)!
                 sig = analysis.signal
                 bar_ts = getattr(analysis, "closed_m15_ts", 0)
                 already_processed_bar = bool(bar_ts) and self._last_signal_m15_ts.get(asset) == bar_ts
+                bar_age_sec = (time.time() - (bar_ts + 900)) if bar_ts else 0.0
+                if bar_ts and bar_age_sec > 210.0 and not already_processed_bar:
+                    # Сервер только что перезапустился посреди свечи — фиксируем старый бар без отправки и ждём закрытия текущего
+                    self._last_signal_m15_ts[asset] = bar_ts
+                    already_processed_bar = True
                 if sig is not None and not already_processed_bar and can_open_new_signal(sig):
                     if bar_ts:
                         self._last_signal_m15_ts[asset] = bar_ts
                     if allow_new:
                         register_new_signal(sig)
-                        cp = render_ict_chart(analysis, focus_tf="M15", override_signal=sig)
-                        enqueue_signal("ICT", sig, analysis, cp)
+                        cp_wave = render_wave_chart(analysis, focus_tf="M15", override_signal=sig)
+                        cp_ict = render_ict_chart(analysis, focus_tf="M15", override_signal=sig)
+                        enqueue_signal("ICT", sig, analysis, cp_ict)
                         msg_html = format_signal_message_html(sig, analysis)
                         self.log(f"СИГНАЛ {sig.asset} {sig.direction_str} ({sig.tp_mode}TP) @ {sig.entry_price} | SL {sig.stop_loss} | TP3 {sig.tp3}")
                         if has_subs:
+                            wave_cap = f"🌊 <b>Волновой график (M15) — {html.escape(sig.display_name)}</b>"
+                            self.broadcast_photo_and_text(cp_wave, wave_cap, reply_markup=MAIN_REPLY_KEYBOARD)
                             entry_kb = self._build_bingx_entry_keyboard(sig, analysis)
-                            self.broadcast_photo_and_text(cp, msg_html, reply_markup=entry_kb)
+                            self.broadcast_photo_and_text(cp_ict, msg_html, reply_markup=entry_kb)
                     else:
                         self.log(f"Ночной тихий режим: пропущен новый вход по {sig.asset}.")
 
@@ -373,9 +382,9 @@ class ICTBotService:
                 ],
                 [
                     {"text": "Деп $500", "callback_data": "dep:500"},
-                    {"text": "Деп $1,000", "callback_data": "dep:1000"},
-                    {"text": "Деп $3,000", "callback_data": "dep:3000"},
-                    {"text": "Деп $10,000", "callback_data": "dep:10000"},
+                    {"text": "Деп $1000", "callback_data": "dep:1000"},
+                    {"text": "Деп $3000", "callback_data": "dep:3000"},
+                    {"text": "Деп $10000", "callback_data": "dep:10000"},
                 ],
                 [
                     {"text": "☀️ 08:00–23:00", "callback_data": "hours:8_23"},
@@ -463,9 +472,9 @@ class ICTBotService:
             welcome = (
                 "👋 <b>Добро пожаловать в Гибридный торговый бот (SMT + FVG)!</b>\n\n"
                 "Бот объединяет волновой анализ потока и рыночные фильтры для <b>Золота (XAUUSD)</b>, <b>Биткоина (BTC-USDT)</b> и <b>Эфира (ETH-USDT)</b>:\n"
-                "• 🌊 <b>Волновое ядро:</b> точный Top-Down Вектор (D1/288m/H1), поток канала H1, M15 Type 1 и объективный стоп-лосс\n"
-                "• ⚡ <b>Щит SMT Divergence</b> (Золото/Серебро, BTC/ETH) — блокирует входы против умных денег\n"
-                "• 🟪 <b>Двойной фильтр Имбалансов (FVG)</b> — подтверждает живой импульс и <b>запрещает вход в встречную FVG-стену</b>\n"
+                "• 🌊 <b>Волновое ядро:</b> вход в 3-ю волну (связка 1-2 + импульс AO), завершение A-B-C / 5-волновых импульсов M15, поток канала H1, фильтр пилы и структурный стоп-лосс\n"
+                "• ⚡ <b>Щит SMT Divergence</b> (Золото/Серебро, BTC/ETH) — отсекает ложные пробои\n"
+                "• 🟪 <b>Фильтр Имбалансов (FVG) и Ликвидности</b> — запрещает вход во встречную FVG-стену и привязывает тейки (2 TP / 3 TP)\n"
                 "• 🧭 <b>Строгий гейт вектора:</b> против Top-Down Вектора сигналы не открываются (и по Эфиру входы против вектора Биткоина запрещены)\n"
                 "• 🛡 Ведение сделок 24/7 (TP1/БУ → TP2 → TP3 / Стоп), вход по кнопке на BingX с Авто-БУ, <b>📊 Статистика</b>, <b>💵 Риск $ (стоп)</b> и одноразовые <b>🔔 Алерты</b>.\n\n"
                 "👇 <b>Выберите действие кнопками внизу:</b>"
@@ -477,7 +486,7 @@ class ICTBotService:
             try:
                 val = max(50.0, float(text.split()[1].replace(",", ".")))
                 update_setting("gold_deposit_usd", val)
-                self.send_text(chat_id, f"✅ Депозит Золота обновлён: <b>${val:,.0f}</b>", MAIN_REPLY_KEYBOARD)
+                self.send_text(chat_id, f"✅ Депозит Золота обновлён: <b>${val:.0f}</b>", MAIN_REPLY_KEYBOARD)
             except Exception:
                 self.send_text(chat_id, "Пример: <code>/gold 2000</code>", MAIN_REPLY_KEYBOARD)
             return
@@ -632,8 +641,11 @@ class ICTBotService:
             self.send_text(chat_id, "⏳ Анализирую Золото (XAUUSD) + SMT с Серебром (XAGUSD)...")
             try:
                 a = self.run_single_asset_analysis("XAUUSD")
-                cp = render_ict_chart(a, focus_tf="M15" if a.signal else "H1")
-                self.send_photo(chat_id, cp, caption_html=format_full_digest_html(a), reply_markup=MAIN_REPLY_KEYBOARD)
+                tf = "M15" if a.signal else "H1"
+                cp_wave = render_wave_chart(a, focus_tf=tf)
+                cp_ict = render_ict_chart(a, focus_tf=tf)
+                self.send_photo(chat_id, cp_wave, caption_html=f"🌊 <b>Волновой график ({tf}) — {html.escape(a.data.display_name)}</b>", reply_markup=MAIN_REPLY_KEYBOARD)
+                self.send_photo(chat_id, cp_ict, caption_html=format_full_digest_html(a), reply_markup=MAIN_REPLY_KEYBOARD)
                 if a.signal:
                     entry_kb = self._build_bingx_entry_keyboard(a.signal, a)
                     self.send_text(chat_id, format_signal_message_html(a.signal, a), reply_markup=entry_kb)
@@ -645,8 +657,11 @@ class ICTBotService:
             self.send_text(chat_id, "⏳ Анализирую Биткоин (BTC) + SMT с Эфиром (ETH)...")
             try:
                 a = self.run_single_asset_analysis("BTCUSDT")
-                cp = render_ict_chart(a, focus_tf="M15" if a.signal else "H1")
-                self.send_photo(chat_id, cp, caption_html=format_full_digest_html(a), reply_markup=MAIN_REPLY_KEYBOARD)
+                tf = "M15" if a.signal else "H1"
+                cp_wave = render_wave_chart(a, focus_tf=tf)
+                cp_ict = render_ict_chart(a, focus_tf=tf)
+                self.send_photo(chat_id, cp_wave, caption_html=f"🌊 <b>Волновой график ({tf}) — {html.escape(a.data.display_name)}</b>", reply_markup=MAIN_REPLY_KEYBOARD)
+                self.send_photo(chat_id, cp_ict, caption_html=format_full_digest_html(a), reply_markup=MAIN_REPLY_KEYBOARD)
                 if a.signal:
                     entry_kb = self._build_bingx_entry_keyboard(a.signal, a)
                     self.send_text(chat_id, format_signal_message_html(a.signal, a), reply_markup=entry_kb)
@@ -658,8 +673,11 @@ class ICTBotService:
             self.send_text(chat_id, "⏳ Анализирую Эфир (ETH) + SMT с Биткоином (BTC)...")
             try:
                 a = self.run_single_asset_analysis("ETHUSDT")
-                cp = render_ict_chart(a, focus_tf="M15" if a.signal else "H1")
-                self.send_photo(chat_id, cp, caption_html=format_full_digest_html(a), reply_markup=MAIN_REPLY_KEYBOARD)
+                tf = "M15" if a.signal else "H1"
+                cp_wave = render_wave_chart(a, focus_tf=tf)
+                cp_ict = render_ict_chart(a, focus_tf=tf)
+                self.send_photo(chat_id, cp_wave, caption_html=f"🌊 <b>Волновой график ({tf}) — {html.escape(a.data.display_name)}</b>", reply_markup=MAIN_REPLY_KEYBOARD)
+                self.send_photo(chat_id, cp_ict, caption_html=format_full_digest_html(a), reply_markup=MAIN_REPLY_KEYBOARD)
                 if a.signal:
                     entry_kb = self._build_bingx_entry_keyboard(a.signal, a)
                     self.send_text(chat_id, format_signal_message_html(a.signal, a), reply_markup=entry_kb)
@@ -685,21 +703,25 @@ class ICTBotService:
                         journal_new = can_open_new_signal(a.signal)
                         if journal_new:
                             register_new_signal(a.signal)
-                        cp = render_ict_chart(a, focus_tf="M15", override_signal=a.signal)
+                        cp_wave = render_wave_chart(a, focus_tf="M15", override_signal=a.signal)
+                        cp_ict = render_ict_chart(a, focus_tf="M15", override_signal=a.signal)
                         if journal_new:
-                            enqueue_signal("ICT", a.signal, a, cp)
+                            enqueue_signal("ICT", a.signal, a, cp_ict)
+                        self.send_photo(chat_id, cp_wave, caption_html=f"🌊 <b>Волновой график (M15) — {html.escape(a.signal.display_name)}</b>", reply_markup=MAIN_REPLY_KEYBOARD)
                         entry_kb = self._build_bingx_entry_keyboard(a.signal, a)
-                        self.send_photo(chat_id, cp, caption_html=format_signal_message_html(a.signal, a), reply_markup=entry_kb)
+                        self.send_photo(chat_id, cp_ict, caption_html=format_signal_message_html(a.signal, a), reply_markup=entry_kb)
                 except Exception as e:
                     self.log(f"Ошибка ручного поиска {asset}: {e}")
             if not found:
                 g = self.latest_analysis.get("XAUUSD")
                 b = self.latest_analysis.get("BTCUSDT")
+                e = self.latest_analysis.get("ETHUSDT")
                 self.send_text(
                     chat_id,
                     "🛡 <b>Прямо сейчас готового сетапа нет.</b>\n\n"
                     f"🥇 <b>Золото:</b> {html.escape(g.watch_hint_ru if g else '—')}\n\n"
-                    f"₿ <b>Биткоин:</b> {html.escape(b.watch_hint_ru if b else '—')}",
+                    f"₿ <b>Биткоин:</b> {html.escape(b.watch_hint_ru if b else '—')}\n\n"
+                    f"🔷 <b>Эфир:</b> {html.escape(e.watch_hint_ru if e else '—')}",
                     MAIN_REPLY_KEYBOARD,
                 )
             return
@@ -732,13 +754,15 @@ class ICTBotService:
 
         if "Памятка" in text:
             guide = (
-                "📘 <b>КАК РАБОТАЕТ ГИБРИД-БОТ (SMT / FVG):</b>\n\n"
-                "1️⃣ <b>Волновой анализ (D1 / 288m / H1 / M15):</b> бот определяет Top-Down Вектор (🟢 Бычий / 🔴 Медвежий / 🟡 Нейтральный) и ищет сильнейшие импульсные входы: поток канала H1 (Bargain Hunters / Ускорение) и M15 Type 1.\n"
-                "2️⃣ <b>Строгий гейт вектора:</b> против своего Top-Down Вектора сделка запрещена. Дополнительно <b>Эфир не даёт входы против Top-Down Вектора Биткоина</b> (а Биткоин на Эфир не смотрит).\n"
-                "3️⃣ <b>2 проверенных щита (SMT + FVG):</b>\n"
-                "  • ⚡ <b>Щит SMT Divergence</b> (Золото/Серебро, BTC/ETH на H1/M15) — встречная SMT жёстко блокирует вход.\n"
-                "  • 🟪 <b>Двойной фильтр Имбалансов FVG</b> (H1/M15, только неоттестированные зоны) — блокирует вход прямо в стену встречного FVG (≤ 1 ATR) и требует живой попутный FVG для M15 Type 1.\n"
-                "4️⃣ <b>Ведение третями 24/7:</b> TP1 (+1.25R) → закрыть 1/3 и стоп в БУ; TP2 (+2.20R) → закрыть 1/3 и стоп на TP1; TP3 (≥ 3.25R) → финальная 1/3."
+                "📘 <b>КАК РАБОТАЕТ ГИБРИД-БОТ (v3 + Охотник на 3-ю волну):</b>\n\n"
+                "1️⃣ <b>Строго закрытые свечи и фильтр пилы H1:</b> бот никогда не входит внутри формирующейся свечи и ставит паузу в режиме пилы (Chop) и сжатия (Squeeze).\n"
+                "2️⃣ <b>Главное волновое ядро (M15 + D1/288m/H1):</b>\n"
+                "  • 🚀 <b>Вход в 3-ю волну:</b> связка Волна 1–2 (откат 38.2–78.6% на снижении объёма, разгрузка и разворот импульса AO к цели 1.618×).\n"
+                "  • 🌊 <b>Волновые структуры и канал:</b> завершение коррекции A-B-C, 5-волнового импульса (3 железных правила) и откат по потоку канала H1.\n"
+                "3️⃣ <b>Защитные гейты (Top-Down, MOAT, SMT, FVG):</b>\n"
+                "  • Против Top-Down Вектора входы запрещены (и Эфир не входит против вектора Биткоина).\n"
+                "  • Перегрев MOAT (>70 для LONG, <30 для SHORT), встречная SMT и стена встречного FVG жёстко блокируют сделку.\n"
+                "4️⃣ <b>Структурный стоп и адаптивные 2 TP / 3 TP:</b> стоп ставится строго за свингом/волной M15 без искусственного поджатия. При потенциале 1.5–2.0R выставляются <b>2 тейка (50% + БУ → 50%)</b>, при ≥ 2.0R — <b>3 тейка (1/3 + БУ → 1/3 → 1/3)</b>. С каждым сигналом приходят <b>2 графика</b> (волновой + свечной с FVG)."
             )
             self.send_text(chat_id, guide, reply_markup=MAIN_REPLY_KEYBOARD)
             return

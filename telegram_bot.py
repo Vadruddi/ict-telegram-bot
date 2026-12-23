@@ -357,7 +357,12 @@ class ICTBotService:
             if cfg.get("quiet_mode_enabled", True)
             else "Круглосуточно 24/7"
         )
-        sens = "Строгий A+ (обязательный свежий/близкий FVG на всех входах)" if cfg.get("signal_sensitivity") == "strict" else "Стандарт Гибрид (Волны M15 + Поток канала H1 + фильтр пилы + щиты SMT/FVG)"
+        is_waves_only = cfg.get("signal_sensitivity") in ("waves_only", "strict")
+        sens = (
+            "🌊 Только волны (снайпер: вход в 3-ю волну 1–2+AO, A-B-C и 5-волн без откатов канала H1)"
+            if is_waves_only
+            else "⚖️ Стандарт Гибрид (Волны M15 1–2+AO / A-B-C / 5W + Поток канала H1 + фильтр пилы + щиты SMT/FVG)"
+        )
         c_risk = float(cfg.get("crypto_risk_usd", 30.0))
         c_risk_s = f"{c_risk:.0f}" if abs(c_risk - round(c_risk)) < 0.005 else f"{c_risk:.2f}"
         auto_be_on = is_auto_be_enabled()
@@ -392,8 +397,14 @@ class ICTBotService:
                     {"text": "🌙 24/7 Всегда", "callback_data": "hours:24_7"},
                 ],
                 [
-                    {"text": "⚖️ Стандарт Гибрид", "callback_data": "sens:normal"},
-                    {"text": "💎 Строгий A+", "callback_data": "sens:strict"},
+                    {
+                        "text": f"⚖️ Стандарт Гибрид{' ✅' if not is_waves_only else ''}",
+                        "callback_data": "sens:normal",
+                    },
+                    {
+                        "text": f"🌊 Только волны{' ✅' if is_waves_only else ''}",
+                        "callback_data": "sens:waves_only",
+                    },
                 ],
                 [
                     {
@@ -901,8 +912,10 @@ class ICTBotService:
                 ack = "08:00–23:00"
             save_settings(cfg)
         elif data.startswith("sens:"):
-            update_setting("signal_sensitivity", data.split(":")[1])
-            ack = "Фильтр обновлён"
+            raw_m = data.split(":")[1]
+            mode_val = "waves_only" if raw_m in ("waves_only", "strict") else "normal"
+            update_setting("signal_sensitivity", mode_val)
+            ack = "Режим: Только волны" if mode_val == "waves_only" else "Режим: Стандарт Гибрид"
         elif data.startswith("close:"):
             asset = data.split(":")[1]
             close_active_trade_manually(asset)

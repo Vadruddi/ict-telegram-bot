@@ -1166,6 +1166,8 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
     fib_targets: Optional[List[float]] = None
     block_reason_ru = ""
 
+    waves_only_mode = cfg.get("signal_sensitivity") in ("waves_only", "strict")
+
     if regime.code in ("CHOP", "SQUEEZE"):
         block_reason_ru = f"пауза по режиму рынка: {regime.label_ru} (ER {regime.er_20:.2f})"
     else:
@@ -1182,7 +1184,7 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
             reasons.append(wave_setup.reason_ru)
 
         m15_last_mono = chart_m15.monowaves[-1] if chart_m15.monowaves else None
-        if candidate_dir == 0 and river_h1.environment in ("RIVER_UP", "RIVER_DOWN"):
+        if (not waves_only_mode) and candidate_dir == 0 and river_h1.environment in ("RIVER_UP", "RIVER_DOWN"):
             r_dir = 1 if river_h1.environment == "RIVER_UP" else -1
             in_good_zone = (r_dir == 1 and 18.0 <= river_h1.position_in_river_pct <= 58.0) or (
                 r_dir == -1 and 42.0 <= river_h1.position_in_river_pct <= 82.0
@@ -1248,7 +1250,6 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
 
     # 6. ВСПОМОГАТЕЛЬНЫЕ ЩИТЫ (SMT + FVG)
     ict_confirms: List[str] = []
-    strict_mode = cfg.get("signal_sensitivity") == "strict"
     now_bar_ts = (bars_m15[-1].timestamp + 900) if bars_m15 else int(now_ts)
     opp_fvgs = [z for z in (fvgs_m15 + fvgs_h1) if z.direction == -candidate_dir] if candidate_dir != 0 else []
 
@@ -1269,9 +1270,6 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
         elif opp_wall:
             wz = opp_wall[-1]
             block_reason_ru = f"вход заблокирован встречным FVG ({wz.timeframe}: {_fmt_p(data.asset, wz.low)}–{_fmt_p(data.asset, wz.high)})"
-            candidate_dir = 0
-        elif strict_mode and not (near_fvg or fresh_fvg):
-            block_reason_ru = "строгий режим A+: ждём свежий или близкий попутный FVG"
             candidate_dir = 0
         else:
             if smt.direction == candidate_dir:

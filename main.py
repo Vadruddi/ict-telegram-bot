@@ -55,8 +55,8 @@ def _apply_cloud_env() -> None:
         except ValueError:
             pass
     sens = os.environ.get("SIGNAL_SENSITIVITY", "").strip().lower()
-    if sens in ("normal", "strict"):
-        update_setting("signal_sensitivity", sens)
+    if sens in ("normal", "waves_only", "strict"):
+        update_setting("signal_sensitivity", "waves_only" if sens in ("waves_only", "strict") else "normal")
     bx_lev = os.environ.get("BINGX_LEVERAGE", "").strip()
     if bx_lev.isdigit():
         update_setting("bingx_leverage", max(1, min(100, int(bx_lev))))

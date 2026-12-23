@@ -426,7 +426,17 @@ def split_take_profit_qtys(
     t_dec = Decimal(str(max(0.0, total_qty)))
     step = Decimal(10) ** (-q_prec) if q_prec > 0 else Decimal(1)
 
-    # Пробуем разбить на 3 части: 1/3 + 1/3 + точный остаток (без float-погрешности!)
+    # Режим 2 TP (когда tp3 == tp2, т.е. потенциал 1.5R..2.0R): ровно 50% на TP1 + 50% на TP2
+    is_two_tp = abs(tp3 - tp2) < 1e-8
+    if is_two_tp:
+        h1_d = (t_dec / Decimal(2)).quantize(step, rounding=ROUND_DOWN)
+        h2_d = (t_dec - h1_d).quantize(step, rounding=ROUND_DOWN)
+        h1, h2 = float(h1_d), float(h2_d)
+        if h1 >= min_leg and h2 >= min_leg:
+            return [OrderSlice("TP1", h1, tp1), OrderSlice("TP2", h2, tp2)]
+        return [OrderSlice("TP2", float(t_dec.quantize(step, rounding=ROUND_DOWN)), tp2)]
+
+    # Режим 3 TP: 1/3 + 1/3 + точный остаток (без float-погрешности!)
     q1_d = (t_dec / Decimal(3)).quantize(step, rounding=ROUND_DOWN)
     q2_d = (t_dec / Decimal(3)).quantize(step, rounding=ROUND_DOWN)
     q3_d = (t_dec - q1_d - q2_d).quantize(step, rounding=ROUND_DOWN)
@@ -636,8 +646,13 @@ def format_order_plan_html(plan: OrderPlan) -> str:
         for s in plan.tp_slices
     )
     warn_block = f"\n\n{plan.warning_ru}" if plan.warning_ru else ""
+    is_two_tp = len(plan.tp_slices) == 2 and abs(plan.fut_tp3 - plan.fut_tp2) < 1e-8
     auto_be_note = (
-        "🛡 <i>Авто-БУ включён: после TP1 бот сам перенесёт стоп в БУ (+0.12% с запасом на комиссию), после TP2 — на TP1, после закрытия очистит хвосты.</i>"
+        (
+            "🛡 <i>Авто-БУ включён: после TP1 (50%) бот сам перенесёт стоп в БУ (+0.12% с запасом на комиссию), после финального TP2/закрытия очистит хвосты.</i>"
+            if is_two_tp
+            else "🛡 <i>Авто-БУ включён: после TP1 бот сам перенесёт стоп в БУ (+0.12% с запасом на комиссию), после TP2 — на TP1, после закрытия очистит хвосты.</i>"
+        )
         if is_auto_be_enabled()
         else "<i>Авто-БУ выключен — трейлинг и перевод в БУ вы ведёте вручную в приложении BingX.</i>"
     )
@@ -962,8 +977,9 @@ def manage_open_bingx_trades() -> List[str]:
             target_sl = 0.0
             stage_title = ""
 
-            # 2. Проверяем TP2 -> перенос стопа на уровень TP1
-            if tr.stage in ("OPEN", "TP1_BE") and (tp2_filled or tp2_price_hit) and tr.tp2 != tr.tp1:
+            # 2. Проверяем TP2 -> перенос стопа на уровень TP1 (только в 3-TP режиме, где TP3 отличается от TP2!)
+            is_two_tp = abs(tr.tp3 - tr.tp2) < 1e-8
+            if (not is_two_tp) and tr.stage in ("OPEN", "TP1_BE") and (tp2_filled or tp2_price_hit) and tr.tp2 != tr.tp1:
                 cand_sl = round(tr.tp1, tr.price_precision)
                 if (live_fut - cand_sl) * d > 0 and (cand_sl - tr.current_sl) * d > 0:
                     target_stage = "TP2_TRAIL"

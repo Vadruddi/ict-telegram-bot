@@ -117,12 +117,47 @@ class ICTTradeSignal:
     futures_stop_loss: Optional[float] = None
     futures_basis: Optional[float] = None
     futures_source_label: str = ""
+    tp_mode: int = 3
+    stop_basis_ru: str = ""
+    regime_ru: str = ""
+    pd_zone_ru: str = ""
+
+
+@dataclass
+class RegimeInfo:
+    code: str                   # "TREND_UP", "TREND_DOWN", "RANGE", "CHOP", "SQUEEZE"
+    label_ru: str
+    ema50_slope_pct: float
+    er_20: float
+    atr_ratio: float
+    bb_pct: float
+    is_squeeze: bool
+
+
+@dataclass
+class SwingPoint:
+    index: int
+    confirm_idx: int
+    timestamp: int
+    price: float
+    kind: int                   # +1 = swing high, -1 = swing low
+
+
+@dataclass
+class WaveStructureSetup:
+    direction: int              # +1 LONG, -1 SHORT
+    setup_code: str             # "WAVE_ABC" или "WAVE_5W"
+    title_ru: str
+    reason_ru: str
+    invalidation: float
+    stop_basis_ru: str
+    fib_targets: List[float]
 
 
 @dataclass
 class FullICTAnalysis:
     data: ICTAssetData
-    # Полный блок Гленна Нили (1-в-1 с первым ботом)
+    # Базовый волновой и канальный блок
     neo_d1: NEoWaveReport
     neo_288m: NEoWaveReport
     neo_h1: NEoWaveReport
@@ -132,13 +167,392 @@ class FullICTAnalysis:
     moat: MOATProfile
     neely_top_down_dir: int
     neely_top_down_label: str
-    # 3 инструмента ICT (SMT, Свипы, Имбалансы FVG)
+    # Вспомогательные фильтры (SMT, FVG, Ликвидность)
     smt: SMTResult
     sweeps: List[SweepInfo]
     fvgs_m15: List[FVGZone]
     fvgs_h1: List[FVGZone]
     signal: Optional[ICTTradeSignal]
     watch_hint_ru: str
+    regime_code: str = "RANGE"
+    regime_ru: str = "Боковик (Range)"
+    pd_zone_ru: str = "Баланс 50%"
+    closed_m15_ts: int = 0
+
+
+def _closed_bars(bars: List[Bar], period_sec: int, now_ts: float) -> List[Bar]:
+    """Отбрасывает последнюю ещё формирующуюся (незакрытую) свечу, если она не закрылась."""
+    if not bars:
+        return []
+    if len(bars) > 2 and (bars[-1].timestamp + period_sec) > (now_ts - 2.0):
+        return bars[:-1]
+    return bars
+
+
+def _ema(values: List[float], period: int) -> List[float]:
+    if not values:
+        return []
+    k = 2.0 / (period + 1)
+    out = [values[0]]
+    for v in values[1:]:
+        out.append(v * k + out[-1] * (1.0 - k))
+    return out
+
+
+def _compute_atr(bars: List[Bar], period: int = 14) -> float:
+    if len(bars) < 2:
+        return (bars[-1].high - bars[-1].low) if bars else 0.0
+    trs: List[float] = []
+    start = max(1, len(bars) - period - 1)
+    for i in range(start, len(bars)):
+        b = bars[i]
+        pc = bars[i - 1].close
+        trs.append(max(b.high - b.low, abs(b.high - pc), abs(b.low - pc)))
+    if not trs:
+        return 0.0
+    return sum(trs[-period:]) / min(period, len(trs))
+
+
+def detect_market_regime(bars_h1: List[Bar]) -> RegimeInfo:
+    """Классификация режима рынка по закрытым свечам H1 (отсекает пилу CHOP и сжатие SQUEEZE)."""
+    if len(bars_h1) < 60:
+        return RegimeInfo("RANGE", "Боковик (мало баров)", 0.0, 0.25, 1.0, 50.0, False)
+
+    closes = [b.close for b in bars_h1]
+    ema20 = _ema(closes, 20)
+    ema50 = _ema(closes, 50)
+    slope50 = (ema50[-1] - ema50[-11]) / max(ema50[-11], 1e-9) * 100.0
+
+    net_move = abs(closes[-1] - closes[-21])
+    sum_path = sum(abs(closes[i] - closes[i - 1]) for i in range(len(closes) - 20, len(closes)))
+    er_20 = net_move / max(sum_path, 1e-9)
+
+    atr14 = _compute_atr(bars_h1, 14)
+    atr50 = _compute_atr(bars_h1, 50)
+    atr_ratio = atr14 / max(atr50, 1e-9)
+
+    def _bb_at(idx: int) -> Tuple[float, float, float]:
+        win = closes[idx - 19 : idx + 1]
+        mean = sum(win) / 20.0
+        var = sum((x - mean) ** 2 for x in win) / 20.0
+        std = math.sqrt(max(var, 0.0))
+        hi, lo = mean + 2.0 * std, mean - 2.0 * std
+        return (hi - lo) / max(mean, 1e-9), hi, lo
+
+    cur_bbw, bb_hi, bb_lo = _bb_at(len(closes) - 1)
+    hist_bbw = [_bb_at(i)[0] for i in range(max(20, len(closes) - 100), len(closes))]
+    bb_pct = sum(1 for x in hist_bbw if x <= cur_bbw) / max(len(hist_bbw), 1) * 100.0
+
+    atr20 = _compute_atr(bars_h1, 20)
+    kc_hi = ema20[-1] + 1.5 * atr20
+    kc_lo = ema20[-1] - 1.5 * atr20
+    is_squeeze = (bb_hi < kc_hi and bb_lo > kc_lo) and bb_pct < 25.0
+
+    crosses = 0
+    for i in range(len(closes) - 19, len(closes)):
+        if (closes[i - 1] - ema20[i - 1]) * (closes[i] - ema20[i]) < 0:
+            crosses += 1
+
+    if is_squeeze:
+        return RegimeInfo("SQUEEZE", "Сжатие (Squeeze)", slope50, er_20, atr_ratio, bb_pct, True)
+    if (crosses >= 6 and er_20 < 0.24) or (atr_ratio >= 1.35 and er_20 < 0.18):
+        return RegimeInfo("CHOP", "Пила / Хаос (Chop)", slope50, er_20, atr_ratio, bb_pct, False)
+    if er_20 >= 0.22 and slope50 > 0.15 and closes[-1] > ema50[-1]:
+        return RegimeInfo("TREND_UP", "Восходящий тренд", slope50, er_20, atr_ratio, bb_pct, False)
+    if er_20 >= 0.22 and slope50 < -0.15 and closes[-1] < ema50[-1]:
+        return RegimeInfo("TREND_DOWN", "Нисходящий тренд", slope50, er_20, atr_ratio, bb_pct, False)
+    return RegimeInfo("RANGE", "Боковик (Range)", slope50, er_20, atr_ratio, bb_pct, False)
+
+
+def detect_causal_swings(bars: List[Bar], window: int = 4) -> List[SwingPoint]:
+    """Каузальные свинги без перерисовки: свинг известен только после закрытия `window` баров справа."""
+    n = len(bars)
+    if n < 2 * window + 3:
+        return []
+    raw: List[SwingPoint] = []
+    for i in range(window, n - window):
+        h, l = bars[i].high, bars[i].low
+        is_hi = all(bars[j].high <= h for j in range(i - window, i + window + 1) if j != i)
+        is_lo = all(bars[j].low >= l for j in range(i - window, i + window + 1) if j != i)
+        if is_hi and not is_lo:
+            raw.append(SwingPoint(i, i + window, bars[i].timestamp, h, +1))
+        elif is_lo and not is_hi:
+            raw.append(SwingPoint(i, i + window, bars[i].timestamp, l, -1))
+    alt: List[SwingPoint] = []
+    for sp in raw:
+        if not alt:
+            alt.append(sp)
+        elif alt[-1].kind == sp.kind:
+            if (sp.kind == 1 and sp.price >= alt[-1].price) or (sp.kind == -1 and sp.price <= alt[-1].price):
+                alt[-1] = sp
+        else:
+            alt.append(sp)
+    return alt
+
+
+def detect_wave_structure_m15(bars: List[Bar], swing_window: int = 4, fib_tol: float = 0.20) -> Optional[WaveStructureSetup]:
+    """
+    Детектор 5-волновых импульсов (3 железных правила + Фибо) и 3-волновых коррекций A-B-C
+    строго по закрытым свечам M15 без перерисовки правого края.
+    """
+    sl = bars[-120:]
+    swings = detect_causal_swings(sl, window=swing_window)
+    if len(swings) < 5:
+        return None
+
+    last_bar = sl[-1]
+    prev_bar = sl[-2]
+    n = len(sl)
+
+    # 1. Завершение 3-волновой коррекции A-B-C по тренду
+    p0, p1, pa, pb, pc = swings[-5:]
+    if (n - 1) - pc.confirm_idx <= 8:
+        if p0.kind == -1 and p1.kind == 1 and pa.kind == -1 and pb.kind == 1 and pc.kind == -1:
+            imp = p1.price - p0.price
+            if imp > 0 and pc.price > p0.price:
+                retr = (p1.price - pc.price) / imp
+                wa = p1.price - pa.price
+                wb_retr = (pb.price - pa.price) / max(wa, 1e-9)
+                wc_ratio = (pb.price - pc.price) / max(wa, 1e-9)
+                if (
+                    0.35 <= retr <= 0.82
+                    and pb.price < p1.price
+                    and 0.25 <= wb_retr <= 0.88
+                    and (0.55 - fib_tol) <= wc_ratio <= (1.618 + fib_tol)
+                ):
+                    if last_bar.close > last_bar.open and last_bar.close > prev_bar.high and last_bar.close < p1.price:
+                        t1 = min(max(pc.price + 0.618 * imp, p1.price), p1.price)
+                        t2 = max(pc.price + 1.000 * imp, t1 * 1.001)
+                        t3 = max(pc.price + 1.618 * imp, t2 * 1.001)
+                        return WaveStructureSetup(
+                            direction=1,
+                            setup_code="WAVE_ABC",
+                            title_ru="Гибрид: Волновая коррекция A-B-C (M15) + SMT/FVG",
+                            reason_ru=f"Завершена коррекция A-B-C на M15 (откат {retr*100:.0f}% импульса, старт волны не нарушен) с подтверждённым закрытым пробоем вверх.",
+                            invalidation=pc.price,
+                            stop_basis_ru="за минимумом волны C (M15)",
+                            fib_targets=[t1, t2, t3],
+                        )
+
+        if p0.kind == 1 and p1.kind == -1 and pa.kind == 1 and pb.kind == -1 and pc.kind == 1:
+            imp = p0.price - p1.price
+            if imp > 0 and pc.price < p0.price:
+                retr = (pc.price - p1.price) / imp
+                wa = pa.price - p1.price
+                wb_retr = (pa.price - pb.price) / max(wa, 1e-9)
+                wc_ratio = (pc.price - pb.price) / max(wa, 1e-9)
+                if (
+                    0.35 <= retr <= 0.82
+                    and pb.price > p1.price
+                    and 0.25 <= wb_retr <= 0.88
+                    and (0.55 - fib_tol) <= wc_ratio <= (1.618 + fib_tol)
+                ):
+                    if last_bar.close < last_bar.open and last_bar.close < prev_bar.low and last_bar.close > p1.price:
+                        t1 = max(p1.price, pc.price - 0.618 * imp)
+                        t2 = min(pc.price - 1.000 * imp, t1 * 0.999)
+                        t3 = min(pc.price - 1.618 * imp, t2 * 0.999)
+                        return WaveStructureSetup(
+                            direction=-1,
+                            setup_code="WAVE_ABC",
+                            title_ru="Гибрид: Волновая коррекция A-B-C (M15) + SMT/FVG",
+                            reason_ru=f"Завершена коррекция A-B-C на M15 (откат {retr*100:.0f}% импульса, старт волны не нарушен) с подтверждённым закрытым пробоем вниз.",
+                            invalidation=pc.price,
+                            stop_basis_ru="за максимумом волны C (M15)",
+                            fib_targets=[t1, t2, t3],
+                        )
+
+    # 2. Завершение 5-волнового импульса (3 железных правила)
+    if len(swings) >= 6:
+        w0, w1, w2, w3, w4, w5 = swings[-6:]
+        if (n - 1) - w5.confirm_idx <= 8:
+            if w0.kind == -1 and w1.kind == 1 and w2.kind == -1 and w3.kind == 1 and w4.kind == -1 and w5.kind == 1:
+                l1, l3, l5 = w1.price - w0.price, w3.price - w2.price, w5.price - w4.price
+                total = w5.price - w0.price
+                if w2.price > w0.price and not (l3 < l1 and l3 < l5) and w4.price > w1.price and l1 > 0 and l3 > 0 and l5 > 0 and total > 0:
+                    if last_bar.close < last_bar.open and last_bar.close < prev_bar.low and last_bar.close < w5.price:
+                        return WaveStructureSetup(
+                            direction=-1,
+                            setup_code="WAVE_5W",
+                            title_ru="Гибрид: Завершение 5-волнового импульса (M15) + SMT/FVG",
+                            reason_ru="Завершён 5-волновой импульс вверх на M15 (соблюдены все 3 правила структуры) с закрытым пробоем вниз на коррекцию.",
+                            invalidation=w5.price,
+                            stop_basis_ru="за максимумом 5-й волны (M15)",
+                            fib_targets=[w5.price - 0.382 * total, w5.price - 0.500 * total, w5.price - 0.618 * total],
+                        )
+
+            if w0.kind == 1 and w1.kind == -1 and w2.kind == 1 and w3.kind == -1 and w4.kind == 1 and w5.kind == -1:
+                l1, l3, l5 = w0.price - w1.price, w2.price - w3.price, w4.price - w5.price
+                total = w0.price - w5.price
+                if w2.price < w0.price and not (l3 < l1 and l3 < l5) and w4.price < w1.price and l1 > 0 and l3 > 0 and l5 > 0 and total > 0:
+                    if last_bar.close > last_bar.open and last_bar.close > prev_bar.high and last_bar.close > w5.price:
+                        return WaveStructureSetup(
+                            direction=1,
+                            setup_code="WAVE_5W",
+                            title_ru="Гибрид: Завершение 5-волнового импульса (M15) + SMT/FVG",
+                            reason_ru="Завершён 5-волновой импульс вниз на M15 (соблюдены все 3 правила структуры) с закрытым пробоем вверх на коррекцию.",
+                            invalidation=w5.price,
+                            stop_basis_ru="за минимумом 5-й волны (M15)",
+                            fib_targets=[w5.price + 0.382 * total, w5.price + 0.500 * total, w5.price + 0.618 * total],
+                        )
+    return None
+
+
+def _find_liquidity_pools(bars: List[Bar], direction: int, entry: float, window: int = 3) -> List[float]:
+    swings = detect_causal_swings(bars[-120:], window=window)
+    pools: List[float] = []
+    if direction == 1:
+        for s in swings:
+            if s.kind == 1 and s.price > entry * 1.001:
+                pools.append(s.price)
+        pools.sort()
+    else:
+        for s in swings:
+            if s.kind == -1 and s.price < entry * 0.999:
+                pools.append(s.price)
+        pools.sort(reverse=True)
+    return pools
+
+
+def _pick_structural_stop_m15(
+    asset: str,
+    bars_m15: List[Bar],
+    direction: int,
+    entry: float,
+    wave_inval: Optional[float],
+    default_basis: str,
+    is_river_pullback: bool,
+) -> Optional[Tuple[float, str]]:
+    """
+    Настоящий структурный стоп-лосс на M15 (за реальным свингом / точкой отмены волны + буфер ATR).
+    НЕ поджимает широкий стоп искусственно внутрь волны — если стоп выходит за лимит, сигнал пропускается.
+    """
+    atr = _compute_atr(bars_m15, 14)
+    if atr <= 0:
+        return None
+
+    if is_river_pullback:
+        buf = atr * 0.30
+        last8 = bars_m15[-8:]
+        if direction == 1:
+            lvl = min(wave_inval if (wave_inval is not None and wave_inval < entry) else entry, min(b.low for b in last8))
+            sl = lvl - buf
+            pct = (entry - sl) / entry
+        else:
+            lvl = max(wave_inval if (wave_inval is not None and wave_inval > entry) else entry, max(b.high for b in last8))
+            sl = lvl + buf
+            pct = (sl - entry) / entry
+        min_p = 0.0065 if asset == "ETHUSDT" else (0.0050 if asset == "BTCUSDT" else 0.0022)
+        max_p = 0.020 if asset == "ETHUSDT" else (0.016 if asset == "BTCUSDT" else 0.011)
+        if min_p <= pct <= max_p:
+            return sl, default_basis
+        return None
+
+    # Для волновых сетапов (ABC / 5W): ставим за точкой отмены волны или ближайшим валидным свингом M15
+    buf = atr * 0.25
+    if asset == "ETHUSDT":
+        min_p, max_p = max(0.0065, 1.3 * atr / entry), 0.025
+    elif asset == "BTCUSDT":
+        min_p, max_p = max(0.0050, 1.2 * atr / entry), 0.022
+    else:
+        min_p, max_p = max(0.0022, 1.2 * atr / entry), 0.014
+
+    swings = detect_causal_swings(bars_m15[-80:], window=3)
+    cands: List[Tuple[float, str]] = []
+    if direction == 1:
+        if wave_inval is not None and wave_inval < entry:
+            cands.append((wave_inval, default_basis))
+        for s in reversed(swings):
+            if s.kind == -1 and s.price < entry:
+                cands.append((s.price, "за минимумом свинга (M15)"))
+                if len(cands) >= 5:
+                    break
+        loc_lo = min(b.low for b in bars_m15[-6:])
+        if loc_lo < entry:
+            cands.append((loc_lo, "за локальным минимумом (M15)"))
+        cands.sort(key=lambda x: entry - x[0])
+        for lvl, basis in cands:
+            sl = lvl - buf
+            pct = (entry - sl) / entry
+            if min_p <= pct <= max_p:
+                return sl, basis
+    else:
+        if wave_inval is not None and wave_inval > entry:
+            cands.append((wave_inval, default_basis))
+        for s in reversed(swings):
+            if s.kind == 1 and s.price > entry:
+                cands.append((s.price, "за максимумом свинга (M15)"))
+                if len(cands) >= 5:
+                    break
+        loc_hi = max(b.high for b in bars_m15[-6:])
+        if loc_hi > entry:
+            cands.append((loc_hi, "за локальным максимумом (M15)"))
+        cands.sort(key=lambda x: x[0] - entry)
+        for lvl, basis in cands:
+            sl = lvl + buf
+            pct = (sl - entry) / entry
+            if min_p <= pct <= max_p:
+                return sl, basis
+    return None
+
+
+def _build_targets_2_or_3_tp(
+    asset: str,
+    direction: int,
+    entry: float,
+    sl: float,
+    bars_m15: List[Bar],
+    bars_h1: List[Bar],
+    fib_targets: Optional[List[float]],
+    opp_fvgs: List[FVGZone],
+) -> Optional[Tuple[int, float, float, float]]:
+    """
+    Проверенная Walk-Forward адаптивная сетка тейков (Вариант 1):
+    - До ближайшей старшей стены/цели < 1.5R -> ПРОПУСК (зажатые 1-TP сделки убыточны на дистанции).
+    - 1.5R .. 2.0R -> 2 TP (50% + БУ, 50% финальный; tp3 == tp2 для 100% совместимости).
+    - >= 2.0R -> 3 TP (1/3 + БУ на ~1.25R, 1/3 + стоп на TP1 на ~2.20R, 1/3 финал до 3.25R / Фибо / H1 FVG).
+    """
+    risk_d = abs(entry - sl)
+    if risk_d <= 0:
+        return None
+    atr_m15 = _compute_atr(bars_m15, 14)
+
+    # Определяем свободную дальнюю цель (учитываем Фибо, пулы ликвидности и стены старшего H1 FVG)
+    far_r = 3.25
+    if fib_targets and len(fib_targets) == 3:
+        r3_fib = (direction * (fib_targets[2] - entry)) / risk_d
+        if r3_fib >= 1.5:
+            far_r = min(3.40, max(2.20, r3_fib))
+
+    # Проверяем, не ограничивает ли путь мощный встречный H1 FVG
+    for fz in opp_fvgs:
+        if fz.timeframe != "H1":
+            continue
+        wall_edge = fz.low if direction == 1 else fz.high
+        r_wall = (direction * (wall_edge - direction * (atr_m15 * 0.1) - entry)) / risk_d
+        if 0.0 < r_wall < far_r:
+            far_r = r_wall
+            break
+
+    # Зажатый потенциал < 1.5R -> пропускаем сделку!
+    if far_r < 1.50:
+        return None
+
+    if far_r < 2.00:
+        # 2 TP режим (50% + БУ -> 50% финальный)
+        tp1_r = max(1.05, far_r * 0.55)
+        tp1 = _round_p(asset, entry + direction * tp1_r * risk_d)
+        tp_fin = _round_p(asset, entry + direction * far_r * risk_d)
+        return 2, tp1, tp_fin, tp_fin
+
+    # 3 TP режим (1/3 + БУ -> 1/3 + стоп на TP1 -> 1/3 финал)
+    tp1_r = min(1.25, far_r * 0.42)
+    tp2_r = min(2.20, far_r * 0.70)
+    if tp2_r <= tp1_r + 0.30:
+        tp2_r = (tp1_r + far_r) * 0.52
+    tp1 = _round_p(asset, entry + direction * tp1_r * risk_d)
+    tp2 = _round_p(asset, entry + direction * tp2_r * risk_d)
+    tp3 = _round_p(asset, entry + direction * far_r * risk_d)
+    return 3, tp1, tp2, tp3
 
 
 def is_gold_forex_weekend(now_utc: Optional[datetime.datetime] = None) -> bool:
@@ -460,26 +874,61 @@ def _format_position_size(
 def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None) -> FullICTAnalysis:
     cfg = load_settings()
     tick = 0.05 if data.asset == "XAUUSD" else (0.1 if data.asset == "ETHUSDT" else 1.0)
-    cur_p = data.last_price
+    now_ts = float(data.fetched_at or time.time())
 
-    # 1. ПОЛНЫЙ АНАЛИЗ ГЛЕННА НИЛИ (1-В-1 С ПЕРВЫМ БОТОМ!)
-    chart_d1 = build_wave_chart(data.bars_d1, "D1", 86400, sub_bars=data.bars_h1, target_monowaves=34)
-    chart_288m = build_wave_chart(data.bars_288m, "288m", 17280, sub_bars=data.bars_m15, target_monowaves=38)
-    chart_h1 = build_wave_chart(data.bars_h1, "H1", 3600, sub_bars=data.bars_m5, target_monowaves=44)
-    chart_m15 = build_wave_chart(data.bars_m15, "M15", 900, sub_bars=data.bars_m1, target_monowaves=44)
+    # СТРОГО ЗАКРЫТЫЕ СВЕЧИ (никаких ложных пробоев на незакрытой формирующейся свече!)
+    bars_d1 = _closed_bars(data.bars_d1, 86400, now_ts) or data.bars_d1
+    bars_288m = _closed_bars(data.bars_288m, 17280, now_ts) or data.bars_288m
+    bars_h1 = _closed_bars(data.bars_h1, 3600, now_ts) or data.bars_h1
+    bars_m15 = _closed_bars(data.bars_m15, 900, now_ts) or data.bars_m15
+    smt_h1 = _closed_bars(data.smt_bars_h1, 3600, now_ts) or data.smt_bars_h1
+    smt_m15 = _closed_bars(data.smt_bars_m15, 900, now_ts) or data.smt_bars_m15
+
+    closed_m15_ts = bars_m15[-1].timestamp if bars_m15 else 0
+    cur_p = bars_m15[-1].close if bars_m15 else data.last_price
+
+    closed_data = ICTAssetData(
+        asset=data.asset,
+        display_name=data.display_name,
+        source_label=data.source_label,
+        last_price=cur_p,
+        bars_d1=bars_d1,
+        bars_288m=bars_288m,
+        bars_h4=data.bars_h4,
+        bars_h1=bars_h1,
+        bars_m15=bars_m15,
+        bars_m5=data.bars_m5,
+        bars_m1=data.bars_m1,
+        smt_asset=data.smt_asset,
+        smt_display_name=data.smt_display_name,
+        smt_last_price=data.smt_last_price,
+        smt_bars_h1=smt_h1,
+        smt_bars_m15=smt_m15,
+        fetched_at=now_ts,
+        futures_price=data.futures_price,
+        futures_source_label=data.futures_source_label,
+    )
+
+    # 1. РЕЖИМ РЫНКА (отсекает хаотичную пилу CHOP и сжатие SQUEEZE)
+    regime = detect_market_regime(bars_h1)
+
+    # 2. БАЗОВЫЙ ВОЛНОВОЙ И КАНАЛЬНЫЙ БЛОК (Top-Down Вектор, Поток канала H1, MOAT)
+    chart_d1 = build_wave_chart(bars_d1, "D1", 86400, sub_bars=bars_h1, target_monowaves=34)
+    chart_288m = build_wave_chart(bars_288m, "288m", 17280, sub_bars=bars_m15, target_monowaves=38)
+    chart_h1 = build_wave_chart(bars_h1, "H1", 3600, sub_bars=data.bars_m5, target_monowaves=44)
+    chart_m15 = build_wave_chart(bars_m15, "M15", 900, sub_bars=data.bars_m1, target_monowaves=44)
 
     neo_d1 = analyze_neowave(chart_d1, tick_size=tick)
     neo_288m = analyze_neowave(chart_288m, tick_size=tick)
     neo_h1 = analyze_neowave(chart_h1, tick_size=tick)
     neo_m15 = analyze_neowave(chart_m15, tick_size=tick)
 
-    moat = _compute_moat(data)
+    moat = _compute_moat(closed_data)
     river_h1 = _compute_river_channel(chart_h1, cur_p)
     river_m15 = _compute_river_channel(chart_m15, cur_p)
     nrt_h1 = _compute_motion_line(chart_h1, river_h1, moat)
     nrt_m15 = _compute_motion_line(chart_m15, river_m15, moat)
 
-    # Точный Top-Down Вектор Гленна Нили (идентичен кружочку в первом боте!)
     votes = 1.0 * neo_d1.psych_trend_dir + 1.3 * neo_288m.psych_trend_dir + 0.9 * nrt_h1.motion_line_dir
     if river_h1.environment == "RIVER_UP":
         votes += 1.6
@@ -493,55 +942,79 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
     else:
         td_dir, td_lbl = 0, "🟡 НЕЙТРАЛЬНЫЙ (БАЛАНС)"
 
-    # 2. ИНСТРУМЕНТЫ ICT: SMT + ИМБАЛАНСЫ FVG (Свипы удалены — 30-дневный тест показал, что они снижают WR!)
-    smt = compute_smt(data)
-    sweeps: List[SweepInfo] = []
-    fvgs_h1 = detect_fvgs(data.bars_h1, "H1")
-    fvgs_m15 = detect_fvgs(data.bars_m15, "M15")
+    # Зона Premium / Discount по 48-часовому диапазону H1 (информационные метаданные для статистики)
+    if len(bars_h1) >= 12:
+        h1_hi = max(b.high for b in bars_h1[-48:])
+        h1_lo = min(b.low for b in bars_h1[-48:])
+        pd_pct = (cur_p - h1_lo) / max(h1_hi - h1_lo, 1e-9) * 100.0
+    else:
+        pd_pct = 50.0
+    pd_zone_ru = f"Discount {pd_pct:.0f}%" if pd_pct <= 50.0 else f"Premium {pd_pct:.0f}%"
 
-    # 3. ПОИСК БАЗОВОГО СИГНАЛА ПО ЯДРУ НИЛИ
-    #    (Запоздалый H1 Type 1 и контртрендовый MOAT_BANK убраны — на 30-дневном тесте они давали убыток;
-    #     оставлены сильнейшие импульсные сетапы: H1 Neely River Bargain Hunters / Ускорение и M15 NEoWave Type 1.)
+    # 3. ВСПОМОГАТЕЛЬНЫЕ ФИЛЬТРЫ (ТОЛЬКО SMT + ИМБАЛАНСЫ FVG + ЗОНЫ ЛИКВИДНОСТИ)
+    smt = compute_smt(closed_data)
+    sweeps: List[SweepInfo] = []
+    fvgs_h1 = detect_fvgs(bars_h1, "H1")
+    fvgs_m15 = detect_fvgs(bars_m15, "M15")
+
+    # 4. ГЛАВНОЕ ЯДРО (Вариант 1, проверен 60-дневным Walk-Forward):
+    #    Приоритет 1: Подтверждённые волновые структуры M15 (коррекция A-B-C и 5-волновой импульс, без перерисовки)
+    #    Приоритет 2: Поток канала H1 (откат Bargain Hunters по тренду на закрытой M15)
+    #    (Убыточный M15 Type 1 удалён по итогам 60-дневного теста!)
     candidate_dir = 0
     setup_code = ""
     score = 0.0
     reasons: List[str] = []
     setup_title = ""
-    m15_last_mono = chart_m15.monowaves[-1] if chart_m15.monowaves else None
-
-    if neo_m15.type1_confirmed_dir != 0 and nrt_m15.motion_line_dir == neo_m15.type1_confirmed_dir:
-        candidate_dir = neo_m15.type1_confirmed_dir
-        setup_code = "TYPE1_M15"
-        score += 48.0
-        setup_title = "Гибрид: M15 Type 1 + FVG + SMT"
-        reasons.append(neo_m15.type1_note)
-
-    if candidate_dir == 0 and river_h1.environment in ("RIVER_UP", "RIVER_DOWN"):
-        r_dir = 1 if river_h1.environment == "RIVER_UP" else -1
-        in_good_zone = (r_dir == 1 and 18.0 <= river_h1.position_in_river_pct <= 58.0) or (
-            r_dir == -1 and 42.0 <= river_h1.position_in_river_pct <= 82.0
-        )
-        m15_turned = m15_last_mono is not None and m15_last_mono.direction == r_dir and nrt_m15.motion_line_dir == r_dir
-        if in_good_zone and m15_turned:
-            if nrt_h1.dominant_group_code == "BARGAIN_HUNTERS" or (25.0 <= nrt_m15.pullback_retracement_pct <= 72.0):
-                candidate_dir = r_dir
-                setup_code = "BARGAIN_HUNTERS"
-                score += 44.0
-                setup_title = "Гибрид: Поток Реки Bargain Hunters + SMT/FVG"
-                reasons.append(f"H1 «{river_h1.environment_ru}», откат в зоне {river_h1.position_in_river_pct:.0f}% русла.")
-            elif 25.0 < river_h1.position_in_river_pct < 75.0 and river_m15.river_speed_pct >= 110.0:
-                candidate_dir = r_dir
-                setup_code = "RIVER_SPEED"
-                score += 42.0
-                setup_title = "Гибрид: Поток Реки Ускорение + SMT/FVG"
-                reasons.append(f"Ускорение потока (River Speed {river_m15.river_speed_pct:.0f}%) в середине реки.")
-
-    # 4. ПРАВИЛО #1: СТРОГО НЕ ИДТИ ПРОТИВ TOP-DOWN ВЕКТОРА (🟢 только LONG, 🔴 только SHORT, 🟡 можно оба)
+    raw_inval: Optional[float] = None
+    default_stop_basis = "за свингом структуры (M15)"
+    fib_targets: Optional[List[float]] = None
     block_reason_ru = ""
+
+    if regime.code in ("CHOP", "SQUEEZE"):
+        block_reason_ru = f"пауза по режиму рынка: {regime.label_ru} (ER {regime.er_20:.2f})"
+    else:
+        wave_setup = detect_wave_structure_m15(bars_m15, swing_window=4)
+        if wave_setup is not None:
+            candidate_dir = wave_setup.direction
+            setup_code = wave_setup.setup_code
+            setup_title = wave_setup.title_ru
+            raw_inval = wave_setup.invalidation
+            default_stop_basis = wave_setup.stop_basis_ru
+            fib_targets = wave_setup.fib_targets
+            score = 62.0
+            reasons.append(wave_setup.reason_ru)
+
+        m15_last_mono = chart_m15.monowaves[-1] if chart_m15.monowaves else None
+        if candidate_dir == 0 and river_h1.environment in ("RIVER_UP", "RIVER_DOWN"):
+            r_dir = 1 if river_h1.environment == "RIVER_UP" else -1
+            in_good_zone = (r_dir == 1 and 18.0 <= river_h1.position_in_river_pct <= 58.0) or (
+                r_dir == -1 and 42.0 <= river_h1.position_in_river_pct <= 82.0
+            )
+            m15_turned = (
+                m15_last_mono is not None
+                and m15_last_mono.direction == r_dir
+                and nrt_m15.motion_line_dir == r_dir
+            )
+            if in_good_zone and m15_turned and (
+                nrt_h1.dominant_group_code == "BARGAIN_HUNTERS"
+                or (25.0 <= nrt_m15.pullback_retracement_pct <= 72.0)
+            ):
+                candidate_dir = r_dir
+                setup_code = "RIVER_PULLBACK"
+                setup_title = "Гибрид: Поток канала (откат по тренду) + SMT/FVG"
+                raw_inval = nrt_m15.motion_stop_price
+                default_stop_basis = "за минимумом отката (M15)" if r_dir == 1 else "за максимумом отката (M15)"
+                score = 44.0
+                reasons.append(
+                    f"H1 «{river_h1.environment_ru}», подтверждённый откат на закрытой M15 в зоне {river_h1.position_in_river_pct:.0f}% русла."
+                )
+
+    # 5. ЖЁСТКИЕ ЗАЩИТНЫЕ ФИЛЬТРЫ (Top-Down Вектор, BTC-гейт для ETH, перегрев MOAT)
     if candidate_dir != 0 and td_dir != 0 and candidate_dir == -td_dir:
+        block_reason_ru = f"сигнал против старшего Top-Down Вектора ({td_lbl})"
         candidate_dir = 0
 
-    # 4б. ПРАВИЛО ПО ЭФИРУ: НЕ ДАВАТЬ СИГНАЛ ПО ETH ПРОТИВ TOP-DOWN ВЕКТОРА BTC (BTC на ETH не смотрит!)
     if (
         data.asset == "ETHUSDT"
         and candidate_dir != 0
@@ -553,8 +1026,6 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
         block_reason_ru = f"вход по Эфиру заблокирован встречным Top-Down Вектором BTC ({btc_lbl})"
         candidate_dir = 0
 
-    # 4в. ПРАВИЛО ПЕРЕГРЕВА MOAT (30-дн. тест: WR 62.2% -> 72.7%, почти вдвое меньше стопов!):
-    # Не покупаем на перегретом рынке (MOAT > 70) и не продаём на перепроданном (MOAT < 30).
     if candidate_dir == 1 and moat.oscillator > 70.0:
         block_reason_ru = f"вход LONG заблокирован перегревом MOAT ({moat.oscillator:.0f}/100 > 70)"
         candidate_dir = 0
@@ -562,188 +1033,183 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
         block_reason_ru = f"вход SHORT заблокирован перепроданностью MOAT ({moat.oscillator:.0f}/100 < 30)"
         candidate_dir = 0
 
-    # 5. ПРАВИЛО #2 (SMT-ЩИТ + ДВОЙНОЙ FVG-ФИЛЬТР):
-    ict_confirms: List[str] = []
-    strict_mode = cfg.get("signal_sensitivity") == "strict"
-    now_bar_ts = (data.bars_m15[-1].timestamp + 900) if data.bars_m15 else int(time.time())
-
+    # Оценка согласия и структуры
     if candidate_dir != 0:
         if td_dir == candidate_dir:
             score += 16.0
             reasons.append(f"Согласие с Top-Down Вектором: {td_lbl}.")
-        if neo_m15.type2_confirmed_dir == candidate_dir:
+        if neo_m15.primary_pattern and neo_m15.primary_pattern.expected_next_dir == candidate_dir:
             score += 14.0
-            reasons.append(neo_m15.type2_note)
-        elif neo_h1.type2_confirmed_dir == candidate_dir:
-            score += 15.0
-            reasons.append(neo_h1.type2_note)
-        for rep in (neo_h1, neo_m15):
-            if rep.primary_pattern and rep.primary_pattern.expected_next_dir == candidate_dir:
-                score += 14.0
-                reasons.append(f"Волновая структура {rep.timeframe}: «{rep.primary_pattern.name_ru}».")
-                break
-        if candidate_dir == 1 and (moat.oscillator >= 83.0 or river_h1.position_in_river_pct >= 90.0):
-            score -= 25.0
-        elif candidate_dir == -1 and (moat.oscillator <= 17.0 or river_h1.position_in_river_pct <= 10.0):
-            score -= 25.0
-        if river_h1.environment == "LAKE" and 35.0 <= river_h1.position_in_river_pct <= 65.0 and 35.0 <= moat.oscillator <= 65.0:
-            score -= 22.0
+            reasons.append(f"Волновая структура M15: «{neo_m15.primary_pattern.name_ru}».")
+        elif neo_h1.primary_pattern and neo_h1.primary_pattern.expected_next_dir == candidate_dir:
+            score += 10.0
+            reasons.append(f"Волновая структура H1: «{neo_h1.primary_pattern.name_ru}».")
         if moat.in_fast_vacuum:
-            score += 6.0
-
-        # Базовая оценка Нили должна быть >= 58 (до бонусов ICT, чтобы слабые сетапы не протаскивались)
-        if score < 58.0:
+            score += 5.0
+        if setup_code == "RIVER_PULLBACK" and score < 58.0:
+            block_reason_ru = f"недостаточное подтверждение старшим вектором (оценка {score:.0f} < 58)"
             candidate_dir = 0
 
-    if candidate_dir != 0:
-        atr_m15 = (
-            sum(b.high - b.low for b in data.bars_m15[-16:]) / max(1, len(data.bars_m15[-16:]))
-            if data.bars_m15
-            else cur_p * 0.002
-        )
-        same_fvgs = [z for z in (fvgs_m15 + fvgs_h1) if z.direction == candidate_dir]
-        opp_fvgs = [z for z in (fvgs_m15 + fvgs_h1) if z.direction == -candidate_dir]
+    # 6. ВСПОМОГАТЕЛЬНЫЕ ЩИТЫ (SMT + FVG)
+    ict_confirms: List[str] = []
+    strict_mode = cfg.get("signal_sensitivity") == "strict"
+    now_bar_ts = (bars_m15[-1].timestamp + 900) if bars_m15 else int(now_ts)
+    opp_fvgs = [z for z in (fvgs_m15 + fvgs_h1) if z.direction == -candidate_dir] if candidate_dir != 0 else []
 
+    if candidate_dir != 0:
+        atr_m15 = _compute_atr(bars_m15, 14) or (cur_p * 0.002)
+        same_fvgs = [z for z in (fvgs_m15 + fvgs_h1) if z.direction == candidate_dir]
         near_fvg = [z for z in same_fvgs if (z.low - atr_m15 * 0.9) <= cur_p <= (z.high + atr_m15 * 0.9)]
         fresh_fvg = [z for z in fvgs_m15 if z.direction == candidate_dir and (now_bar_ts - z.created_ts) <= 6 * 900]
         opp_wall = [
             z for z in opp_fvgs
-            if (candidate_dir == 1 and cur_p < z.high and (z.low - cur_p) <= atr_m15 * 1.0)
-            or (candidate_dir == -1 and cur_p > z.low and (cur_p - z.high) <= atr_m15 * 1.0)
+            if (candidate_dir == 1 and cur_p < z.high and (z.low - cur_p) <= atr_m15 * 0.9)
+            or (candidate_dir == -1 and cur_p > z.low and (cur_p - z.high) <= atr_m15 * 0.9)
         ]
 
-        # А) Щит от встречной SMT
         if smt.direction == -candidate_dir:
             block_reason_ru = f"вход заблокирован встречной SMT ({smt.summary_ru})"
             candidate_dir = 0
-        # Б) Щит от стены встречного FVG прямо перед ценой
         elif opp_wall:
             wz = opp_wall[-1]
             block_reason_ru = f"вход заблокирован встречным FVG ({wz.timeframe}: {_fmt_p(data.asset, wz.low)}–{_fmt_p(data.asset, wz.high)})"
             candidate_dir = 0
+        elif strict_mode and not (near_fvg or fresh_fvg):
+            block_reason_ru = "строгий режим A+: ждём свежий или близкий попутный FVG"
+            candidate_dir = 0
         else:
-            has_real_fvg = bool(near_fvg or fresh_fvg)
-            # Для M15 Type 1 (и для всех сетапов в Строгом режиме A+) свежий/близкий FVG ОБЯЗАТЕЛЕН!
-            if (setup_code == "TYPE1_M15" or strict_mode) and not has_real_fvg:
-                block_reason_ru = "ждём свежий или близкий попутный имбаланс FVG"
-                candidate_dir = 0
+            if smt.direction == candidate_dir:
+                ict_confirms.append(f"⚡ Попутная SMT: {smt.details_ru}")
+                score += 10.0 if "H1" in smt.timeframes else 7.0
             else:
-                if smt.direction == candidate_dir:
-                    ict_confirms.append(f"⚡ Попутная SMT: {smt.details_ru}")
-                    score += 10.0 if "H1" in smt.timeframes else 7.0
-                else:
-                    ict_confirms.append("🛡 Щит SMT чист: встречной дивергенции нет")
+                ict_confirms.append("🛡 Щит SMT чист: встречной дивергенции нет")
 
-                if fresh_fvg:
-                    fz = fresh_fvg[-1]
-                    ict_confirms.append(f"🟪 Свежий импульсный FVG (M15): {_fmt_p(data.asset, fz.low)}–{_fmt_p(data.asset, fz.high)}")
-                    score += 8.0
-                elif near_fvg:
-                    fz = near_fvg[-1]
-                    ict_confirms.append(f"🟪 Опора на FVG ({fz.timeframe}): {_fmt_p(data.asset, fz.low)}–{_fmt_p(data.asset, fz.high)}")
-                    score += 6.0
+            if fresh_fvg:
+                fz = fresh_fvg[-1]
+                ict_confirms.append(f"🟪 Свежий импульсный FVG (M15): {_fmt_p(data.asset, fz.low)}–{_fmt_p(data.asset, fz.high)}")
+                score += 8.0
+            elif near_fvg:
+                fz = near_fvg[-1]
+                ict_confirms.append(f"🟪 Опора на FVG ({fz.timeframe}): {_fmt_p(data.asset, fz.low)}–{_fmt_p(data.asset, fz.high)}")
+                score += 6.0
 
-                ict_confirms.append("🛡 Путь чист: встречных FVG-стен перед входом нет")
+            ict_confirms.append("🛡 Путь чист: встречных FVG-стен перед входом нет")
 
     trade_signal: Optional[ICTTradeSignal] = None
     gold_weekend_closed = (data.asset == "XAUUSD") and is_gold_forex_weekend()
     if gold_weekend_closed:
         candidate_dir = 0
 
-    if candidate_dir != 0 and data.bars_m15:
-        recent_b = data.bars_m15[-16:]
-        atr_m15 = sum(b.high - b.low for b in recent_b) / max(1, len(recent_b))
-        buf = max(tick * 3, atr_m15 * 0.35)
-        if data.asset == "ETHUSDT":
-            # Эфир волатильнее BTC: минимальный стоп 0.75% защищает от обычных M15-шпилек и лишней комиссии
-            min_d, max_d = max(atr_m15 * 1.60, cur_p * 0.0075), max(atr_m15 * 4.5, cur_p * 0.018)
-        elif data.asset == "BTCUSDT":
-            min_d, max_d = max(atr_m15 * 1.45, cur_p * 0.0055), max(atr_m15 * 4.2, cur_p * 0.015)
-        else:
-            min_d, max_d = max(atr_m15 * 1.25, cur_p * 0.0025), max(atr_m15 * 4.0, cur_p * 0.012)
-
-        if candidate_dir == 1:
-            s_lo = min(nrt_m15.motion_stop_price, min(b.low for b in data.bars_m15[-5:]))
-            if neo_m15.primary_pattern and neo_m15.primary_pattern.expected_next_dir == 1:
-                s_lo = min(s_lo, neo_m15.primary_pattern.invalidation_price)
-            stop_dist = min(max(cur_p - (s_lo - buf), min_d), max_d)
-            stop_loss = _round_p(data.asset, cur_p - stop_dist)
-        else:
-            s_hi = max(nrt_m15.motion_stop_price, max(b.high for b in data.bars_m15[-5:]))
-            if neo_m15.primary_pattern and neo_m15.primary_pattern.expected_next_dir == -1:
-                s_hi = max(s_hi, neo_m15.primary_pattern.invalidation_price)
-            stop_dist = min(max((s_hi + buf) - cur_p, min_d), max_d)
-            stop_loss = _round_p(data.asset, cur_p + stop_dist)
-
-        risk_d = abs(cur_p - stop_loss)
-        tp1 = _round_p(data.asset, cur_p + candidate_dir * (1.25 * risk_d))
-        tp2 = _round_p(data.asset, cur_p + candidate_dir * (2.20 * risk_d))
-        tp3 = _round_p(data.asset, cur_p + candidate_dir * (3.25 * risk_d))
-        rr = round(abs(tp3 - cur_p) / max(risk_d, 1e-9), 2)
-
-        # Для всех 3 пар BingX (Золото GOLD, BTC и ETH) — единая полная фиксированная сумма стопа в $ (crypto_risk_usd), без снижения!
-        used_risk = float(cfg.get("risk_percent", 1.0))
-        fixed_usd = max(1.0, float(cfg.get("crypto_risk_usd", 30.0)))
-        dep = float(
-            cfg.get("gold_deposit_usd", 1000.0) if data.asset == "XAUUSD"
-            else (cfg.get("eth_deposit_usd", 1000.0) if data.asset == "ETHUSDT" else cfg.get("btc_deposit_usd", 1000.0))
-        )
-        risk_usd, pos_lbl = _format_position_size(
-            data.asset, cur_p, stop_loss, dep, used_risk, direction=candidate_dir, fixed_risk_usd=fixed_usd
-        )
-
-        n_badge = "🟢 тренд" if td_dir == 1 else ("🔴 тренд" if td_dir == -1 else "🟡 нейтрал")
-        sig_id = f"HYB_{data.asset}_{'L' if candidate_dir == 1 else 'S'}_{int(time.time())}"
-
-        # Для всех 3 пар (BTC, ETH, Золото) рассчитываем цену стоп-лосса на фьючерсах BingX с учётом живой разницы со спотом
-        fut_sl: Optional[float] = None
-        fut_basis: Optional[float] = None
-        fut_src = ""
-        if data.futures_price is not None and data.futures_price > 0:
-            raw_basis = data.futures_price - cur_p
-            fut_basis = _round_p(data.asset, raw_basis)
-            fut_sl = _round_p(data.asset, stop_loss + raw_basis)
-            fut_src = data.futures_source_label or "фьючерс"
-
-        trade_signal = ICTTradeSignal(
-            signal_id=sig_id,
+    # 7. СТРУКТУРНЫЙ СТОП-ЛОСС (M15) + АДАПТИВНАЯ СЕТКА 2 TP / 3 TP
+    if candidate_dir != 0 and bars_m15:
+        sl_res = _pick_structural_stop_m15(
             asset=data.asset,
-            display_name=data.display_name,
+            bars_m15=bars_m15,
             direction=candidate_dir,
-            direction_str="LONG (ПОКУПКА)" if candidate_dir == 1 else "SHORT (ПРОДАЖА)",
-            entry_timeframe="M15 (Гибрид D1/288m/H1 + Щит SMT/FVG)",
-            created_ts=time.time(),
-            entry_price=_round_p(data.asset, cur_p),
-            stop_loss=stop_loss,
-            tp1=tp1,
-            tp2=tp2,
-            tp3=tp3,
-            rr_ratio=rr,
-            confidence_score=min(98.0, round(score, 0)),
-            risk_percent_used=used_risk,
-            risk_usd=risk_usd,
-            position_size_label=pos_lbl,
-            model_name_ru=setup_title,
-            reasons_ru=reasons,
-            neely_badge=n_badge,
-            ict_confirmations=ict_confirms,
-            futures_stop_loss=fut_sl,
-            futures_basis=fut_basis,
-            futures_source_label=fut_src,
+            entry=cur_p,
+            wave_inval=raw_inval,
+            default_basis=default_stop_basis,
+            is_river_pullback=(setup_code == "RIVER_PULLBACK"),
         )
-        watch_hint = "Сформирован снайперский гибридный сигнал (+ SMT/FVG)!"
-    else:
-        if gold_weekend_closed:
-            watch_hint = (
-                "⏸ Выходной день: Форекс-рынок золота закрыт (Пт 22:00 – Вс 23:00 UTC). "
-                "Новые сигналы по золоту отключены до открытия рынка в понедельник."
-            )
+        if sl_res is None:
+            block_reason_ru = "структурный стоп за свингом/волной вне допустимого диапазона (без искусственного поджатия)"
+            candidate_dir = 0
         else:
-            blk = f" ({block_reason_ru})" if block_reason_ru else ""
-            watch_hint = (
-                f"Top-Down Вектор: {td_lbl} | H1: {river_h1.environment_ru} ({river_h1.position_in_river_pct:.0f}% русла) | "
-                f"SMT: {smt.summary_ru}{blk}. Ждём чистый вход без встречного SMT и FVG-стены."
+            raw_sl, stop_basis_ru = sl_res
+            stop_loss = _round_p(data.asset, raw_sl)
+            tp_res = _build_targets_2_or_3_tp(
+                asset=data.asset,
+                direction=candidate_dir,
+                entry=cur_p,
+                sl=stop_loss,
+                bars_m15=bars_m15,
+                bars_h1=bars_h1,
+                fib_targets=fib_targets,
+                opp_fvgs=opp_fvgs,
             )
+            if tp_res is None:
+                block_reason_ru = "потенциал хода до ближайшей старшей стены < 1.5R — сделка пропущена"
+                candidate_dir = 0
+            else:
+                tp_mode, tp1, tp2, tp3 = tp_res
+                # Используем актуальную рыночную цену входа, если она не сломала стоп и не ушла за TP1
+                entry_live = _round_p(data.asset, data.last_price)
+                if (entry_live - stop_loss) * candidate_dir <= 0 or (tp1 - entry_live) * candidate_dir <= 0:
+                    entry_live = _round_p(data.asset, cur_p)
+
+                risk_d = abs(entry_live - stop_loss)
+                rr = round(abs(tp3 - entry_live) / max(risk_d, 1e-9), 2)
+
+                # Метаданные для журнала Yonote и наглядности в Telegram
+                reasons.append(f"Контекст: M15 | Режим: {regime.label_ru} | Зона: {pd_zone_ru} | Стоп: {stop_basis_ru}.")
+
+                used_risk = float(cfg.get("risk_percent", 1.0))
+                fixed_usd = max(1.0, float(cfg.get("crypto_risk_usd", 30.0)))
+                dep = float(
+                    cfg.get("gold_deposit_usd", 1000.0) if data.asset == "XAUUSD"
+                    else (cfg.get("eth_deposit_usd", 1000.0) if data.asset == "ETHUSDT" else cfg.get("btc_deposit_usd", 1000.0))
+                )
+                risk_usd, pos_lbl = _format_position_size(
+                    data.asset, entry_live, stop_loss, dep, used_risk, direction=candidate_dir, fixed_risk_usd=fixed_usd
+                )
+
+                n_badge = "🟢 тренд" if td_dir == 1 else ("🔴 тренд" if td_dir == -1 else "🟡 нейтрал")
+                sig_id = f"HYB_{data.asset}_{'L' if candidate_dir == 1 else 'S'}_{int(time.time())}"
+
+                fut_sl: Optional[float] = None
+                fut_basis: Optional[float] = None
+                fut_src = ""
+                if data.futures_price is not None and data.futures_price > 0:
+                    raw_basis = data.futures_price - data.last_price
+                    fut_basis = _round_p(data.asset, raw_basis)
+                    fut_sl = _round_p(data.asset, stop_loss + raw_basis)
+                    fut_src = data.futures_source_label or "фьючерс"
+
+                trade_signal = ICTTradeSignal(
+                    signal_id=sig_id,
+                    asset=data.asset,
+                    display_name=data.display_name,
+                    direction=candidate_dir,
+                    direction_str="LONG (ПОКУПКА)" if candidate_dir == 1 else "SHORT (ПРОДАЖА)",
+                    entry_timeframe="M15 (закрытая свеча, D1/288m/H1 + SMT/FVG)",
+                    created_ts=time.time(),
+                    entry_price=entry_live,
+                    stop_loss=stop_loss,
+                    tp1=tp1,
+                    tp2=tp2,
+                    tp3=tp3,
+                    rr_ratio=rr,
+                    confidence_score=min(98.0, round(score, 0)),
+                    risk_percent_used=used_risk,
+                    risk_usd=risk_usd,
+                    position_size_label=pos_lbl,
+                    model_name_ru=setup_title,
+                    reasons_ru=reasons,
+                    neely_badge=n_badge,
+                    ict_confirmations=ict_confirms,
+                    futures_stop_loss=fut_sl,
+                    futures_basis=fut_basis,
+                    futures_source_label=fut_src,
+                    tp_mode=tp_mode,
+                    stop_basis_ru=stop_basis_ru,
+                    regime_ru=regime.label_ru,
+                    pd_zone_ru=pd_zone_ru,
+                )
+
+    if trade_signal is not None:
+        watch_hint = f"Сформирован подтверждённый сигнал по закрытой M15 ({trade_signal.tp_mode} TP, стоп {trade_signal.stop_basis_ru})!"
+    elif gold_weekend_closed:
+        watch_hint = (
+            "⏸ Выходной день: Форекс-рынок золота закрыт (Пт 22:00 – Вс 23:00 UTC). "
+            "Новые сигналы по золоту отключены до открытия рынка в понедельник."
+        )
+    else:
+        blk = f" ({block_reason_ru})" if block_reason_ru else ""
+        watch_hint = (
+            f"Режим H1: {regime.label_ru} | Top-Down: {td_lbl} | Канал H1: {river_h1.environment_ru} "
+            f"({river_h1.position_in_river_pct:.0f}% русла) | Зона: {pd_zone_ru} | SMT: {smt.summary_ru}{blk}. "
+            f"Ждём чистый вход по закрытой свече M15."
+        )
 
     return FullICTAnalysis(
         data=data,
@@ -762,4 +1228,8 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
         fvgs_h1=fvgs_h1,
         signal=trade_signal,
         watch_hint_ru=watch_hint,
+        regime_code=regime.code,
+        regime_ru=regime.label_ru,
+        pd_zone_ru=pd_zone_ru,
+        closed_m15_ts=closed_m15_ts,
     )

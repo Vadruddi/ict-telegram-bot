@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime
 import html
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -106,6 +107,7 @@ class ICTBotService:
         self._update_offset = 0
         self.bot_username: str = ""
         self.latest_analysis: Dict[str, FullICTAnalysis] = {}
+        self._last_signal_m15_ts: Dict[str, int] = {}
         self._pending_alert_asset: Dict[int, str] = {}
         self._pending_crypto_risk: set[int] = set()
         self._pending_order_plans: Dict[str, Tuple[float, OrderPlan]] = {}
@@ -127,7 +129,8 @@ class ICTBotService:
         return self._poll_thread is not None and self._poll_thread.is_alive()
 
     def _api_url(self, token: str, method: str) -> str:
-        return f"https://api.telegram.org/bot{token.strip()}/{method}"
+        base = os.environ.get("TELEGRAM_API_BASE", "https://api.telegram.org").strip().rstrip("/")
+        return f"{base}/bot{token.strip()}/{method}"
 
     def verify_token(self, token: str) -> Dict[str, Any]:
         r = self._http.get(self._api_url(token, "getMe"), timeout=10)
@@ -297,15 +300,19 @@ class ICTBotService:
                     self.log(f"[Alert {asset}] Сработал для {t_cid}")
                     self.send_text(t_cid, al_html, reply_markup=MAIN_REPLY_KEYBOARD)
 
-                # 3. Новые сигналы ICT (только по Золоту и Биткоину!)
+                # 3. Новые сигналы — строго ОДИН раз на новой закрытой свече M15!
                 sig = analysis.signal
-                if sig is not None and can_open_new_signal(sig):
+                bar_ts = getattr(analysis, "closed_m15_ts", 0)
+                already_processed_bar = bool(bar_ts) and self._last_signal_m15_ts.get(asset) == bar_ts
+                if sig is not None and not already_processed_bar and can_open_new_signal(sig):
+                    if bar_ts:
+                        self._last_signal_m15_ts[asset] = bar_ts
                     if allow_new:
                         register_new_signal(sig)
                         cp = render_ict_chart(analysis, focus_tf="M15", override_signal=sig)
                         enqueue_signal("ICT", sig, analysis, cp)
                         msg_html = format_signal_message_html(sig, analysis)
-                        self.log(f"СИГНАЛ {sig.asset} {sig.direction_str} @ {sig.entry_price} | SL {sig.stop_loss} | TP3 {sig.tp3}")
+                        self.log(f"СИГНАЛ {sig.asset} {sig.direction_str} ({sig.tp_mode}TP) @ {sig.entry_price} | SL {sig.stop_loss} | TP3 {sig.tp3}")
                         if has_subs:
                             entry_kb = self._build_bingx_entry_keyboard(sig, analysis)
                             self.broadcast_photo_and_text(cp, msg_html, reply_markup=entry_kb)
@@ -341,7 +348,7 @@ class ICTBotService:
             if cfg.get("quiet_mode_enabled", True)
             else "Круглосуточно 24/7"
         )
-        sens = "Строгий A+ (обязательный свежий/близкий FVG на всех входах)" if cfg.get("signal_sensitivity") == "strict" else "Стандарт Гибрид (Река H1 + M15 Type1 с FVG + щиты SMT/FVG)"
+        sens = "Строгий A+ (обязательный свежий/близкий FVG на всех входах)" if cfg.get("signal_sensitivity") == "strict" else "Стандарт Гибрид (Волны M15 + Поток канала H1 + фильтр пилы + щиты SMT/FVG)"
         c_risk = float(cfg.get("crypto_risk_usd", 30.0))
         c_risk_s = f"{c_risk:.0f}" if abs(c_risk - round(c_risk)) < 0.005 else f"{c_risk:.2f}"
         auto_be_on = is_auto_be_enabled()

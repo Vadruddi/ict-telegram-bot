@@ -203,8 +203,11 @@ def render_ict_chart(
         _draw_level(sig.entry_price, "ВХОД", (88, 178, 255))
         _draw_level(sig.stop_loss, "СТОП", (255, 92, 92))
         _draw_level(sig.tp1, "TP1/БУ", (130, 232, 158))
-        _draw_level(sig.tp2, "TP2", (64, 218, 128))
-        _draw_level(sig.tp3, "TP3", (255, 212, 68))
+        if abs(sig.tp3 - sig.tp2) < 1e-8:
+            _draw_level(sig.tp2, "TP2", (255, 212, 68))
+        else:
+            _draw_level(sig.tp2, "TP2", (64, 218, 128))
+            _draw_level(sig.tp3, "TP3", (255, 212, 68))
     else:
         _draw_level(cur_p, "ЦЕНА", (108, 196, 255))
 

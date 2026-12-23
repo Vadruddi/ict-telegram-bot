@@ -287,6 +287,11 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
                 hi_probe = max([cur_p] + [b.high for b in recent_m1])
                 lo_probe = min([cur_p] + [b.low for b in recent_m1])
 
+                is_two_tp = abs(tr.tp3 - tr.tp2) < 1e-8
+                tp1_r = abs(tr.tp1 - tr.entry_price) / risk_r
+                tp2_r = abs(tr.tp2 - tr.entry_price) / risk_r
+                tp3_r_val = abs(tr.tp3 - tr.entry_price) / risk_r
+
                 # 1. Стоп-лосс / Безубыток / Трейлинг
                 if (d == 1 and lo_probe <= tr.current_stop) or (d == -1 and hi_probe >= tr.current_stop):
                     if tr.status == "OPEN":
@@ -299,20 +304,21 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
                         st = "STOP_LOSS"
                         real_r = -1.0
                     elif tr.status == "TP1_BE":
+                        rem_lbl = "50%" if is_two_tp else "2/3"
                         msg = (
                             f"🛡 <b>ВЫХОД ПО БЕЗУБЫТКУ — {html.escape(tr.display_name)}</b>\n\n"
-                            f"• Остаток позиции (2/3) закрыт в точке БУ <code>{_fmt_p(asset, tr.current_stop)}</code>.\n"
+                            f"• Остаток позиции ({rem_lbl}) закрыт в точке БУ <code>{_fmt_p(asset, tr.current_stop)}</code>.\n"
                             f"• Сделка закрыта <b>В ПЛЮСЕ</b> благодаря ранее взятому TP1!"
                         )
                         st = "BREAKEVEN_AFTER_TP1"
-                        real_r = 0.42
+                        real_r = round((0.5 * tp1_r) if is_two_tp else (tp1_r / 3.0), 2)
                     else:
                         msg = (
                             f"✅ <b>ТРЕЙЛИНГ-СТОП В ПРИБЫЛИ — {html.escape(tr.display_name)}</b>\n\n"
                             f"• Финальная 1/3 закрыта по стопу на уровне TP1 (<code>{_fmt_p(asset, tr.current_stop)}</code>)."
                         )
                         st = "TRAILED_PROFIT"
-                        real_r = 1.57
+                        real_r = round((tp1_r + tp2_r + tp1_r) / 3.0, 2)
                     conn.execute("DELETE FROM active_trades WHERE signal_id = ?", (tr.signal_id,))
                     conn.execute(
                         "UPDATE signal_history SET closed_price = ?, final_status = ?, closed_ts = ?, realized_r = ? WHERE signal_id = ?",
@@ -322,25 +328,36 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
                     events.append(ProtectionEvent(tr.signal_id, asset, "STOP_HIT", msg))
                     continue
 
-                # 2. TP3
+                # 2. Финальная цель (TP2 в 2-TP режиме или TP3 в 3-TP режиме)
                 if (d == 1 and hi_probe >= tr.tp3) or (d == -1 and lo_probe <= tr.tp3):
-                    tp3_r = round((1.25 + 2.20 + abs(tr.tp3 - tr.entry_price) / risk_r) / 3.0, 2)
-                    msg = (
-                        f"🏆 <b>ЦЕЛЬ TP3 ДОСТИГНУТА ({cur_r:+.1f}R) — {html.escape(tr.display_name)}!</b>\n\n"
-                        f"• Направление: <b>{'LONG' if d == 1 else 'SHORT'}</b> (вход <code>{_fmt_p(asset, tr.entry_price)}</code>)\n"
-                        f"• Цена: <code>{_fmt_p(asset, cur_p)}</code> (TP3: <code>{_fmt_p(asset, tr.tp3)}</code>)\n"
-                        f"• <b>Действие:</b> зафиксируйте финальную 1/3 позиции — финальная цель TP3 взята!"
-                    )
+                    if is_two_tp:
+                        fin_r = round(0.5 * (tp1_r + tp2_r), 2)
+                        msg = (
+                            f"🏆 <b>ФИНАЛЬНАЯ ЦЕЛЬ TP2 ДОСТИГНУТА ({cur_r:+.1f}R) — {html.escape(tr.display_name)}!</b>\n\n"
+                            f"• Направление: <b>{'LONG' if d == 1 else 'SHORT'}</b> (вход <code>{_fmt_p(asset, tr.entry_price)}</code>)\n"
+                            f"• Цена: <code>{_fmt_p(asset, cur_p)}</code> (TP2: <code>{_fmt_p(asset, tr.tp2)}</code>)\n"
+                            f"• <b>Действие:</b> зафиксируйте финальные 50% позиции — цель TP2 взята!"
+                        )
+                        fin_st = "TP2_WIN"
+                    else:
+                        fin_r = round((tp1_r + tp2_r + tp3_r_val) / 3.0, 2)
+                        msg = (
+                            f"🏆 <b>ЦЕЛЬ TP3 ДОСТИГНУТА ({cur_r:+.1f}R) — {html.escape(tr.display_name)}!</b>\n\n"
+                            f"• Направление: <b>{'LONG' if d == 1 else 'SHORT'}</b> (вход <code>{_fmt_p(asset, tr.entry_price)}</code>)\n"
+                            f"• Цена: <code>{_fmt_p(asset, cur_p)}</code> (TP3: <code>{_fmt_p(asset, tr.tp3)}</code>)\n"
+                            f"• <b>Действие:</b> зафиксируйте финальную 1/3 позиции — финальная цель TP3 взята!"
+                        )
+                        fin_st = "TP3_WIN"
                     conn.execute("DELETE FROM active_trades WHERE signal_id = ?", (tr.signal_id,))
                     conn.execute(
-                        "UPDATE signal_history SET closed_price = ?, final_status = 'TP3_WIN', closed_ts = ?, realized_r = ? WHERE signal_id = ?",
-                        (tr.tp3, time.time(), tp3_r, tr.signal_id),
+                        "UPDATE signal_history SET closed_price = ?, final_status = ?, closed_ts = ?, realized_r = ? WHERE signal_id = ?",
+                        (tr.tp3, fin_st, time.time(), fin_r, tr.signal_id),
                     )
-                    events.append(ProtectionEvent(tr.signal_id, asset, "TP3_WIN", msg))
+                    events.append(ProtectionEvent(tr.signal_id, asset, fin_st, msg))
                     continue
 
-                # 3. TP2
-                if ((d == 1 and hi_probe >= tr.tp2) or (d == -1 and lo_probe <= tr.tp2)) and tr.status in ("OPEN", "TP1_BE"):
+                # 3. Промежуточный TP2 (только для 3-TP режима)
+                if (not is_two_tp) and ((d == 1 and hi_probe >= tr.tp2) or (d == -1 and lo_probe <= tr.tp2)) and tr.status in ("OPEN", "TP1_BE"):
                     part_txt = "две трети (<b>2/3</b> — TP1 и TP2 пройдены разом)" if tr.status == "OPEN" else "вторую <b>1/3</b>"
                     conn.execute("UPDATE active_trades SET status = 'TP2_LOCKED', current_stop = ? WHERE signal_id = ?", (tr.tp1, tr.signal_id))
                     msg = (
@@ -357,13 +374,19 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
                 # 4. TP1 + ПЕРЕВОД СТОПА В БУ
                 if ((d == 1 and hi_probe >= tr.tp1) or (d == -1 and lo_probe <= tr.tp1)) and tr.status == "OPEN":
                     conn.execute("UPDATE active_trades SET status = 'TP1_BE', current_stop = ? WHERE signal_id = ?", (tr.entry_price, tr.signal_id))
+                    part1 = "<b>50%</b>" if is_two_tp else "первую <b>1/3</b>"
+                    next_line = (
+                        f"  3) Финальная цель TP2: <code>{_fmt_p(asset, tr.tp2)}</code>."
+                        if is_two_tp
+                        else f"  3) Дальнейшие цели: TP2 <code>{_fmt_p(asset, tr.tp2)}</code> | TP3 <code>{_fmt_p(asset, tr.tp3)}</code>."
+                    )
                     msg = (
                         f"🛡 <b>ЦЕЛЬ TP1 ВЗЯТА — ПЕРЕВЕДИТЕ СТОП В БУ! ({html.escape(tr.display_name)})</b>\n\n"
                         f"• Цена достигла TP1 <code>{_fmt_p(asset, tr.tp1)}</code> (текущая: <code>{_fmt_p(asset, cur_p)}</code>).\n"
                         f"• <b>Действие:</b>\n"
-                        f"  1) Зафиксируйте первую <b>1/3</b> позиции.\n"
+                        f"  1) Зафиксируйте {part1} позиции.\n"
                         f"  2) <b>Немедленно переставьте стоп-лосс в безубыток (БУ):</b> <code>{_fmt_p(asset, tr.entry_price)}</code>.\n"
-                        f"  3) Дальнейшие цели: TP2 <code>{_fmt_p(asset, tr.tp2)}</code> | TP3 <code>{_fmt_p(asset, tr.tp3)}</code>."
+                        f"{next_line}"
                     )
                     events.append(ProtectionEvent(tr.signal_id, asset, "TP1_BE", msg))
                     continue
@@ -670,6 +693,7 @@ def format_statistics_html(tz_offset_hours: int = 3) -> str:
 
     st_map = {
         "TP3_WIN": "🏆 TP3",
+        "TP2_WIN": "🏆 TP2",
         "TRAILED_PROFIT": "✅ TP1+TP2",
         "BREAKEVEN_AFTER_TP1": "🛡 TP1+БУ",
         "STOP_LOSS": "🛑 Стоп",
@@ -731,15 +755,32 @@ def format_signal_message_html(sig: ICTTradeSignal, analysis: FullICTAnalysis) -
     else:
         stop_line = f"🛑 <b>Стоп-лосс (спот):</b> <code>{_fmt_p(asset, sig.stop_loss)}</code>\n"
 
+    is_two_tp = getattr(sig, "tp_mode", 3) == 2 or abs(sig.tp3 - sig.tp2) < 1e-8
+    if is_two_tp:
+        tp_block = (
+            f"🛡 <b>TP1 (50% + Стоп в БУ):</b> <code>{_fmt_p(asset, sig.tp1)}</code>\n"
+            f"🏆 <b>TP2 (Финальные 50%):</b> <code>{_fmt_p(asset, sig.tp2)}</code>  <i>(R:R = {sig.rr_ratio}:1)</i>\n"
+        )
+    else:
+        tp_block = (
+            f"🛡 <b>TP1 (1/3 + Стоп в БУ):</b> <code>{_fmt_p(asset, sig.tp1)}</code>\n"
+            f"💰 <b>TP2 (1/3 + Стоп на TP1):</b> <code>{_fmt_p(asset, sig.tp2)}</code>\n"
+            f"🏆 <b>TP3 (Финальная 1/3):</b> <code>{_fmt_p(asset, sig.tp3)}</code>  <i>(R:R = {sig.rr_ratio}:1)</i>\n"
+        )
+
+    stop_basis = getattr(sig, "stop_basis_ru", "") or ""
+    reg_ru = getattr(sig, "regime_ru", "") or getattr(analysis, "regime_ru", "")
+    pd_ru = getattr(sig, "pd_zone_ru", "") or getattr(analysis, "pd_zone_ru", "")
+    meta_parts = [p for p in (f"Режим: {reg_ru}" if reg_ru else "", f"Зона: {pd_ru}" if pd_ru else "", f"Стоп: {stop_basis}" if stop_basis else "") if p]
+    meta_line = f"📐 <b>Контекст (M15):</b> {html.escape(' | '.join(meta_parts))}\n" if meta_parts else ""
+
     return (
         f"{emoji} <b>ГИБРИД-СИГНАЛ: {html.escape(sig.display_name)} — {sig.direction_str}</b>\n"
         f"<i>{html.escape(sig.model_name_ru)}</i>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"🎯 <b>Цена входа:</b> <code>{_fmt_p(asset, sig.entry_price)}</code>\n"
         f"{stop_line}"
-        f"🛡 <b>TP1 (1/3 + Стоп в БУ):</b> <code>{_fmt_p(asset, sig.tp1)}</code>\n"
-        f"💰 <b>TP2 (1/3 + Стоп на TP1):</b> <code>{_fmt_p(asset, sig.tp2)}</code>\n"
-        f"🏆 <b>TP3 (Финальная 1/3):</b> <code>{_fmt_p(asset, sig.tp3)}</code>  <i>(R:R = {sig.rr_ratio}:1)</i>\n"
+        f"{tp_block}"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"{pos_header}\n"
         f"<code>{html.escape(sig.position_size_label)}</code>\n\n"
@@ -747,6 +788,7 @@ def format_signal_message_html(sig: ICTTradeSignal, analysis: FullICTAnalysis) -
         f"{reasons_block}\n\n"
         f"⚡ <b>Фильтры (SMT / FVG):</b>\n"
         f"{ict_block}\n\n"
+        f"{meta_line}"
         f"🧭 <b>Top-Down Вектор:</b> <b>{html.escape(analysis.neely_top_down_label)}</b>{neely_sync}\n"
         f"📊 <b>Индекс MOAT:</b> {html.escape(analysis.moat.state_ru)}"
     )
@@ -771,6 +813,7 @@ def format_full_digest_html(analysis: FullICTAnalysis) -> str:
         f"💵 <b>Цена:</b> <code>{_fmt_p(asset, d.last_price)}</code>  <i>({html.escape(d.source_label)})</i>\n"
         f"{fut_line}"
         f"🧭 <b>Top-Down Вектор:</b> <b>{html.escape(analysis.neely_top_down_label)}</b>\n"
+        f"📐 <b>Режим рынка (H1):</b> <b>{html.escape(getattr(analysis, 'regime_ru', '—'))}</b>  |  <b>Зона:</b> {html.escape(getattr(analysis, 'pd_zone_ru', '—'))}\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"🌊 <b>Поток канала (H1) + MOAT:</b>\n"
         f"  • <b>Среда:</b> {html.escape(rv.environment_ru)} (<b>{rv.position_in_river_pct:.0f}%</b> русла, Speed {rv.river_speed_pct:.0f}%)\n"

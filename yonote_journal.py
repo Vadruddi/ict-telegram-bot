@@ -6,7 +6,9 @@ import os
 import queue
 import threading
 import time
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qs
+import re
+import requests
 
 _queue=queue.Queue(maxsize=8)
 _worker_lock=threading.Lock()
@@ -26,6 +28,21 @@ def _cfg():
             or p.username or p.password or p.query or p.fragment or p.path or p.port):
         raise ValueError("Missing or invalid journal configuration")
     return token,base,root,parent,hosts
+
+
+def _transient(exc):
+    return isinstance(exc, (requests.ConnectionError, requests.Timeout)) and not isinstance(exc, requests.exceptions.SSLError)
+
+
+def _retry_network(operation, stage):
+    for attempt in range(4):
+        try:
+            return operation()
+        except requests.RequestException as exc:
+            if not _transient(exc) or attempt == 3:
+                raise
+            print(f"[VahaTrade] {stage}: {type(exc).__name__}; retry {attempt+1}/3", flush=True)
+            time.sleep(2 ** attempt)
 
 
 class YonoteAPI:
@@ -48,6 +65,20 @@ class YonoteAPI:
         if result.get("ok") is False or result.get("success") is False or "data" not in result:
             raise RuntimeError(f"Yonote {endpoint} unsuccessful")
         return result
+
+    def markdown(self, doc):
+        # Read actual Markdown, not documents.info's plain-text projection.
+        import uuid
+        doc = str(uuid.UUID(str(doc)))
+        r = requests.get(self.base+"/api/v2/documents/"+doc+"/markdown",
+            headers={"Authorization":"Bearer "+self.token,"Accept":"application/json"},
+            timeout=(5,25),allow_redirects=False)
+        if r.status_code != 200:
+            raise RuntimeError(f"Yonote markdown HTTP {r.status_code}")
+        data = r.json().get("data")
+        if not isinstance(data,str):
+            raise RuntimeError("Invalid Yonote markdown")
+        return data
 
 
 def signal_title(method,sig):
@@ -85,15 +116,16 @@ def find_existing(api,parent,title):
 
 def upload_png(api,doc,name,png,hosts):
     import requests
-    a=api.call("attachments.create",{"name":name,"documentId":doc,
-             "contentType":"image/png","size":len(png)})["data"]
+    a=_retry_network(lambda: api.call("attachments.create",{"name":name,"documentId":doc,
+             "contentType":"image/png","size":len(png)}), "attachment metadata")["data"]
     url=a["uploadUrl"]
     p=urlparse(url)
     if p.scheme!="https" or p.hostname not in hosts or p.username or p.password or p.port not in (None,443):
         raise ValueError("Unapproved upload host; inspect the signed storage origin locally")
     # Presigned side receives only PNG and provider's form fields; never Yonote API token.
-    r=requests.post(url,data=a["form"],files={"file":(name,png,"image/png")},
-         timeout=(5,35),allow_redirects=False)
+    # Retry the same signed object/form, not another attachment.
+    r=_retry_network(lambda: requests.post(url,data=a["form"],files={"file":(name,png,"image/png")},
+         timeout=(5,35),allow_redirects=False), "PNG upload")
     if not 200<=r.status_code<300: raise RuntimeError(f"PNG upload HTTP {r.status_code}")
     attachment=a["attachment"]
     aid=attachment.get("id")
@@ -102,8 +134,8 @@ def upload_png(api,doc,name,png,hosts):
     aid=str(uuid.UUID(str(aid)))
     # Confirm the uploaded file via the documented attachment redirect endpoint.
     import hashlib
-    redirect=requests.post(api.base+"/api/attachments.redirect",json={"id":aid,"documentId":doc},
-        headers={"Authorization":"Bearer "+api.token},timeout=(5,25),allow_redirects=False)
+    redirect=_retry_network(lambda: requests.post(api.base+"/api/attachments.redirect",json={"id":aid,"documentId":doc},
+        headers={"Authorization":"Bearer "+api.token},timeout=(5,25),allow_redirects=False), "attachment redirect")
     if redirect.status_code!=302: raise RuntimeError("Attachment redirect failed")
     location=redirect.headers["Location"]; parsed=urlparse(location)
     if parsed.scheme!="https" or parsed.hostname not in hosts or parsed.username or parsed.password or parsed.port not in (None,443):
@@ -112,8 +144,9 @@ def upload_png(api,doc,name,png,hosts):
         try:
             downloaded=requests.get(location,timeout=(5,35),allow_redirects=False)
             if downloaded.status_code not in (404, 429, 500, 502, 503, 504): break
-        except requests.RequestException:
-            if attempt == 3: raise
+        except requests.RequestException as exc:
+            if not _transient(exc) or attempt == 3: raise
+            print(f"[VahaTrade] PNG readback: {type(exc).__name__}; retry {attempt+1}/3", flush=True)
         if attempt < 3: time.sleep(2 ** attempt)
     if downloaded.status_code!=200 or hashlib.sha256(downloaded.content).digest()!=hashlib.sha256(png).digest():
         raise RuntimeError("Uploaded PNG verification failed")
@@ -167,6 +200,29 @@ def signal_body(method,sig,analysis):
     lines.extend(["", "## Графики на момент сигнала", "Исходные свечи и разметка бота; графики исполнения фьючерса не подменяют спот. M5/M3: нет исходной волновой разметки."])
     return "\n\n".join(lines[:6])+"\n"+"\n".join(lines[6:])
 
+def _append_links(api, docid, links):
+    # Retry a lost response only after checking the actual persisted image IDs.
+    # A successful append may have happened even if the request raised ConnectionError.
+    pending = list(links)
+    for attempt in range(4):
+        try:
+            api.call("documents.update",{"id":docid,"text":"\n\n".join(block for _,block in pending),"append":True})
+            return
+        except requests.RequestException as exc:
+            if not _transient(exc):
+                raise
+            time.sleep(2 ** attempt)
+            md = _retry_network(lambda: api.markdown(docid), "append verification")
+            attached = {m.lower() for m in re.findall(
+                r"!\[[^\]]*\]\([^)]*?attachments\.redirect\?id=([0-9a-f-]{36})",md,re.I)}
+            pending = [(url,block) for url,block in pending
+                       if parse_qs(urlparse(url).query).get("id",[""])[0].lower() not in attached]
+            if not pending:
+                return
+            if attempt == 3:
+                raise
+            print(f"[VahaTrade] image links: {type(exc).__name__}; retry {attempt+1}/3",flush=True)
+
 
 def publish_signal(method,sig,analysis,cfg,*,original_png=None):
     from journal_charts import capture_frames,render_chart
@@ -198,14 +254,25 @@ def publish_signal(method,sig,analysis,cfg,*,original_png=None):
     if doc.get("parentDocumentId")!=parent or doc.get("collectionId")!=collection:
         raise ValueError("Created document outside expected scope; stopped")
     links=[]
-    for frame,png in images:
-        url=upload_png(api,docid,f"VahaTrade-{frame}.png",png,hosts)
-        heading="Оригинальный график бота (Telegram)" if frame=="Original-bot" else frame
-        links.append(f"### {heading}\n\n![{frame}]({url})")
-    if links:
-        # Never overwrite existing content or update old journal entries.
-        api.call("documents.update",{"id":docid,"text":"\n\n".join(links),"append":True})
-    return f"created, {len(links)} charts"
+    failed=[]
+    try:
+        for frame,png in images:
+            try:
+                url=upload_png(api,docid,f"VahaTrade-{frame}.png",png,hosts)
+            except requests.RequestException as exc:
+                if not _transient(exc):
+                    raise
+                failed.append(frame)
+                print(f"[VahaTrade] {frame}: upload pending after connection retries ({type(exc).__name__})",flush=True)
+                continue
+            heading="Оригинальный график бота (Telegram)" if frame=="Original-bot" else frame
+            links.append((url,f"### {heading}\n\n![{frame}]({url})"))
+    finally:
+        if links:
+            # Append verified successes even if another frame failed; never overwrite existing content.
+            _append_links(api,docid,links)
+    detail=f"; not delivered: {', '.join(failed)}" if failed else ""
+    return f"created, {len(links)} charts"+detail
 
 
 def _run():

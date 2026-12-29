@@ -270,8 +270,28 @@ class ICTBotService:
         self.send_chart(chat_id, a, tf, a.data.display_name, reply_markup=kb)
         self.send_text(chat_id, format_full_digest_html(a), reply_markup=kb)
         if a.signal is not None and tf in a.signal.entry_timeframe:
+            try:
+                self._journal_new_signal(a.signal, a)
+            except Exception as e:
+                self.log(f"[VahaTrade] Журнал сигнала {asset}: {e}")
             entry_kb = self._build_bingx_entry_keyboard(a.signal, a)
             self.send_text(chat_id, format_signal_message_html(a.signal, a), reply_markup=entry_kb)
+
+    def _journal_new_signal(self, sig: ICTTradeSignal, analysis: FullICTAnalysis) -> Optional[Path]:
+        """Register a fresh signal and enqueue its YouNote card; returns the bot chart path."""
+        skey = getattr(sig, "setup_key", "") or sig.signal_id
+        if is_setup_seen(skey) or not can_open_new_signal(sig):
+            return None
+        register_new_signal(sig)
+        mark_setup_seen(skey, sig.asset)
+        sig_tf = sig.entry_timeframe.split()[0] if sig.entry_timeframe else "M5"
+        self.log(f"[VahaTrade] Новый сигнал {sig.asset} {sig_tf}: сделка зарегистрирована, карточка в очереди")
+        cp_wave = render_wave_chart(analysis, focus_tf=sig_tf, override_signal=sig)
+        try:
+            enqueue_signal("ICT", sig, analysis, cp_wave)
+        except Exception as e:
+            self.log(f"[VahaTrade] Журнал сигнала {sig.asset}: {e}")
+        return cp_wave
 
     def _build_bingx_entry_keyboard(self, sig: ICTTradeSignal, analysis: FullICTAnalysis) -> Dict[str, Any]:
         save_pending_bingx_signal(sig, analysis.data.futures_price)
@@ -384,19 +404,25 @@ class ICTBotService:
         if sig is not None and not already_processed_bar and not already_seen and can_open_new_signal(sig):
             if bar_ts:
                 self._last_signal_m15_ts[asset] = bar_ts
-            mark_setup_seen(setup_key, asset)
             if allow_new:
-                register_new_signal(sig)
-                sig_tf = sig.entry_timeframe.split()[0] if sig.entry_timeframe else "M5"
-                cp_wave = render_wave_chart(analysis, focus_tf=sig_tf, override_signal=sig)
-                enqueue_signal("ICT", sig, analysis, cp_wave)
-                msg_html = format_signal_message_html(sig, analysis)
-                self.log(f"СИГНАЛ {sig.asset} {sig.direction_str} ({sig.tp_mode}TP) @ {sig.entry_price} | SL {sig.stop_loss} | TP3 {sig.tp3}")
-                if has_subs:
-                    wave_cap = f"🌊 <b>Разметка Нили ({sig_tf}) — {html.escape(sig.display_name)}</b>"
-                    self.broadcast_photo_and_text(cp_wave, wave_cap, reply_markup=MAIN_REPLY_KEYBOARD)
-                    entry_kb = self._build_bingx_entry_keyboard(sig, analysis)
-                    self.broadcast_text(msg_html, reply_markup=entry_kb)
+                cp_wave = None
+                journal_failed = False
+                try:
+                    cp_wave = self._journal_new_signal(sig, analysis)
+                except Exception as e:
+                    journal_failed = True
+                    self.log(f"[VahaTrade] Журнал сигнала {asset}: {e}")
+                if cp_wave is not None or journal_failed:
+                    sig_tf = sig.entry_timeframe.split()[0] if sig.entry_timeframe else "M5"
+                    if cp_wave is None:
+                        cp_wave = render_wave_chart(analysis, focus_tf=sig_tf, override_signal=sig)
+                    msg_html = format_signal_message_html(sig, analysis)
+                    self.log(f"СИГНАЛ {sig.asset} {sig.direction_str} ({sig.tp_mode}TP) @ {sig.entry_price} | SL {sig.stop_loss} | TP3 {sig.tp3}")
+                    if has_subs:
+                        wave_cap = f"🌊 <b>Разметка Нили ({sig_tf}) — {html.escape(sig.display_name)}</b>"
+                        self.broadcast_photo_and_text(cp_wave, wave_cap, reply_markup=MAIN_REPLY_KEYBOARD)
+                        entry_kb = self._build_bingx_entry_keyboard(sig, analysis)
+                        self.broadcast_text(msg_html, reply_markup=entry_kb)
             else:
                 self.log(f"Ночной тихий режим: пропущен новый вход по {sig.asset}.")
 
@@ -781,15 +807,14 @@ class ICTBotService:
                     any_analysis = True
                     if a.signal:
                         found = True
-                        _skey = getattr(a.signal, "setup_key", "") or a.signal.signal_id
-                        journal_new = can_open_new_signal(a.signal) and not is_setup_seen(_skey)
-                        if journal_new:
-                            register_new_signal(a.signal)
-                            mark_setup_seen(_skey, a.signal.asset)
+                        cp_wave = None
+                        try:
+                            cp_wave = self._journal_new_signal(a.signal, a)
+                        except Exception as e:
+                            self.log(f"[VahaTrade] Журнал сигнала {asset}: {e}")
                         sig_tf = a.signal.entry_timeframe.split()[0] if a.signal.entry_timeframe else "H1"
-                        cp_wave = render_wave_chart(a, focus_tf=sig_tf, override_signal=a.signal)
-                        if journal_new:
-                            enqueue_signal("ICT", a.signal, a, cp_wave)
+                        if cp_wave is None:
+                            cp_wave = render_wave_chart(a, focus_tf=sig_tf, override_signal=a.signal)
                         self.send_photo(
                             chat_id,
                             cp_wave,

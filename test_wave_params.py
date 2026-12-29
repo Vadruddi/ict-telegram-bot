@@ -174,7 +174,8 @@ class WaveParamsTests(unittest.TestCase):
         self.assertEqual(combo["elliott"]["family"], "combination")
         self.assertEqual(_status(combo, "e", "ELLIOTT_COMBINATION_SHAPE"), "pass")
         self.assertEqual("/".join(combo["neely"]["alternation"]["pair"]), "W/Y")
-        self.assertEqual(_status(combo, "n", "NEELY_EQUALITY"), "na")
+        self.assertEqual(_status(combo, "n", "NEELY_EQUALITY"), "pass")
+        self.assertTrue(combo["neely"]["equality"]["priceRelated"])
 
     def test_channel_break_without_618_of_wave_one_shifts_wave_two_conclusion(self):
         anchors = _impulse({"w3": (40, 109), "w4": (65, 106), "w5": (85, 108)})

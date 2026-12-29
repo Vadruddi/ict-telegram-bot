@@ -78,14 +78,14 @@ class NEoWaveReport:
 
 def check_similarity_and_balance(w1: Monowave, w2: Monowave) -> bool:
     """
-    Правило Подобия и Баланса (Глава 4 MEW + ревизия QOW 2/13/2006):
-    Смежные волны являются кандидатами одной степени, если хотя бы по Цене ИЛИ по Времени
-    меньшая составляет >= 1/3 большей (и сложность не расходится более чем в 4 раза).
+    Правило Подобия и Баланса (MEW гл. 4; OptiNod «Similarity and Balance and degree»):
+    смежные волны — кандидаты одной степени, если хотя бы по цене ИЛИ по времени
+    меньшая составляет >= 1/3 большей (1/3 включительно).
+    Сложность (число моноволн >= 1/3) проверяется отдельно в wave_params (QOW 32).
     """
     p_ratio = min(w1.abs_log2, w2.abs_log2) / max(w1.abs_log2, w2.abs_log2, 1e-9)
     t_ratio = min(w1.time_units, w2.time_units) / max(w1.time_units, w2.time_units, 1)
-    c_ratio = min(w1.complexity, w2.complexity) / max(w1.complexity, w2.complexity, 1)
-    return (p_ratio >= 0.31 or t_ratio >= 0.31) and c_ratio >= 0.22
+    return p_ratio >= (1.0 / 3.0) - 1e-9 or t_ratio >= (1.0 / 3.0) - 1e-9
 
 
 # =====================================================================
@@ -226,6 +226,9 @@ def evaluate_confirmation(
         "adaptationIds": ["ADAPTATION_CONFIRMATION_BAR_CLOSE"],
     }
     needed = _CONFIRM_KIND.get(kind or "")
+    if kind == "COMBINATION":
+        # W-X-Y (3 ноги) или W-X-Y-X-Z (5 ног): терминальная коррекция — последние 3 ноги.
+        needed = 5 if len(getattr(candidate, "labels", None) or []) >= 5 else 3
     if not needed or len(legs) < needed or not period_sec:
         result["detail"] = "недостаточно данных для проверки подтверждения"
         return result
@@ -266,7 +269,28 @@ def evaluate_confirmation(
 
     if kind == "IMPULSE":
         line = lambda at: _line_value(pat[1].end_ts, pat[1].end_price, pat[3].end_ts, pat[3].end_price, at)
-        w5 = pat[4]
+        w1, w4, w5 = pat[0], pat[3], pat[4]
+        sub_l = str(getattr(candidate, "subtype", "") or "").lower()
+        # Стадия 2 по уровню ретейсмента зависит от типа растяжения (MEW гл. 5 + post-confirmation).
+        if "failure" in sub_l:
+            stage2_price = w1.start_price
+            stage2_txt = "полный ретрейсмент всего импульса (failed wave 5)"
+            result["adaptationIds"].append("ADAPTATION_STAGE2_LEVEL_BY_EXTENSION")
+        elif "1st" in sub_l or "1-е" in sub_l:
+            stage2_price = w4.end_price
+            stage2_txt = "возврат к концу волны 4 (1-е растяжение)"
+            result["adaptationIds"].append("ADAPTATION_STAGE2_LEVEL_BY_EXTENSION")
+        elif "3rd" in sub_l or "3-е" in sub_l:
+            stage2_price = w4.end_price
+            stage2_txt = "вход в зону волны 4 / конец волны 4 (3-е растяжение; 61.8% всего = конец старшей волны)"
+            result["adaptationIds"].append("ADAPTATION_STAGE2_LEVEL_BY_EXTENSION")
+        elif "5th" in sub_l or "5-е" in sub_l:
+            stage2_price = w5.start_price + 0.382 * (w5.end_price - w5.start_price)
+            stage2_txt = "ретейсмент ≥61.8% волны 5 (5-е растяжение; полный = конец старшего тренда)"
+            result["adaptationIds"].append("ADAPTATION_STAGE2_LEVEL_BY_EXTENSION")
+        else:
+            stage2_price = w5.start_price
+            stage2_txt = "полный ретрейсмент волны 5 (2005 Q&A)"
         dur = max(1.0, float(w5.end_ts - w5.start_ts))
         stage, status, s1, s2 = _two_stage(
             post,
@@ -274,12 +298,13 @@ def evaluate_confirmation(
             dur,
             dur,
             lambda c, at: reversal * (c - line(at)) > 0,
-            lambda c, at: reversal * (c - w5.start_price) >= 0,
+            lambda c, at: reversal * (c - stage2_price) >= 0,
         )
+        result["stage2Price"] = round(float(stage2_price), 8)
         detail = (
-            "стадия 2: пробой линии 2–4 и полный ретрейсмент волны 5 в срок ≤ t(5)"
+            f"стадия 2: пробой линии 2–4 и {stage2_txt} в срок ≤ t(5)"
             if stage == 2
-            else "стадия 1: линия 2–4 пробита в срок ≤ t(5); ждём ретрейсмент волны 5"
+            else "стадия 1: линия 2–4 пробита в срок ≤ t(5); ждём вторую стадию"
             if stage == 1
             else "дедлайн t(5) истёк без подтверждения"
             if status == "fail"
@@ -375,6 +400,99 @@ def evaluate_confirmation(
             if status == "fail"
             else "ожидание полного ретрейсмента терминала к началу"
         )
+        # Второе окно (MEW гл. 10): экстремум терминала не превышается ≥ 2× времени формирования.
+        extreme = pat[-1].end_price
+        hold_deadline = end_ts + 2.0 * formation
+        exceeded = any((close - extreme) * pat[-1].direction > 0 for at, close in post)
+        horizon = post[-1][0] >= hold_deadline if post else False
+        if not post:
+            hold_status, hold_txt = "na", "нет закрытых свечей после терминала"
+        elif exceeded:
+            hold_status, hold_txt = "fail", "экстремум терминала превышен до истечения 2× времени формирования"
+        elif horizon:
+            hold_status, hold_txt = "pass", "экстремум терминала удержан ≥ 2× времени формирования"
+        else:
+            hold_status, hold_txt = "watch", "ожидание удержания экстремума ≥ 2× времени формирования"
+        result["holdStatus"] = hold_status
+        result["holdDetail"] = hold_txt
+        result["holdDeadlineTs"] = int(hold_deadline)
+        result["adaptationIds"].append("ADAPTATION_TERMINAL_HOLD_CLOSE")
+
+    # Вариации зигзага с собственным пост-подтверждением (OptiNod «Zigzags»).
+    if kind == "ZIGZAG":
+        sub_l = str(getattr(candidate, "subtype", "") or "").lower()
+        c_leg = correction[2]
+        c_end, c_start = c_leg.end_price, c_leg.start_price
+        a_start = correction[0].start_price
+        if ("truncat" in sub_l or "усеч" in sub_l) and abs(a_start - c_end) > 1e-12:
+            level = c_end + 0.81 * (a_start - c_end)
+            side = 1 if a_start > c_end else -1
+            hit = broke = False
+            for at, close in post:
+                if (close - c_end) * c_leg.direction > 0:
+                    broke = True
+                    break
+                if (close - level) * side >= 0:
+                    hit = True
+            if hit and not broke:
+                v_status, v_txt = "pass", "усечённый зигзаг: ретейсмент ≥81% всего зигзага до пробоя конца C"
+            elif broke:
+                v_status, v_txt = "fail", "усечённый зигзаг: конец C пробит раньше ретейсмента 81% всего зигзага"
+            else:
+                v_status, v_txt = "watch", "усечённый зигзаг: ждём ретейсмент ≥81% всего зигзага до пробоя конца C"
+            result["variationStatus"] = v_status
+            result["variationDetail"] = v_txt
+            result["adaptationIds"].append("ADAPTATION_ZIGZAG_VARIATION_CONFIRMATION")
+        elif ("elongat" in sub_l or "удлин" in sub_l) and abs(c_start - c_end) > 1e-12:
+            level = c_end + 0.618 * (c_start - c_end)
+            side = 1 if c_start > c_end else -1
+            hit = broke = False
+            for at, close in post:
+                if (close - c_end) * c_leg.direction > 0:
+                    broke = True
+                    break
+                if (close - level) * side >= 0:
+                    hit = True
+            if hit and not broke:
+                v_status, v_txt = "pass", "удлинённый зигзаг: ретейсмент ≥61.8% C до пробоя конца C (импульс 1-2-3 исключён)"
+            elif broke:
+                v_status, v_txt = "fail", "удлинённый зигзаг: конец C пробит раньше ретейсмента 61.8% C — вероятен импульс 1-2-3"
+            else:
+                v_status, v_txt = "watch", "удлинённый зигзаг: ждём ретейсмент ≥61.8% C до пробоя конца C"
+            result["variationStatus"] = v_status
+            result["variationDetail"] = v_txt
+            result["adaptationIds"].append("ADAPTATION_ZIGZAG_VARIATION_CONFIRMATION")
+
+    # Пост-подтверждение диаметрика/симметрика после G/I (OptiNod «Diametric and symmetrical»):
+    # подструктура последней ноги в свингах недоступна, поэтому сравниваем с противоположными ногами B,D,F(H).
+    if kind in ("DIAMETRIC", "SYMMETRICAL") and post:
+        last = pat[-1]
+        rev = -last.direction
+        best_mag = best_speed = 0.0
+        for at, close in post:
+            if close <= 0:
+                continue
+            move = rev * math.log2(close / max(last.end_price, 1e-9))
+            if move <= 0:
+                continue
+            dt = max(1.0, float(at - end_ts))
+            best_mag = max(best_mag, move)
+            best_speed = max(best_speed, move / dt)
+        refs = [w for w in pat[:-1] if w.direction == rev]
+        legs_mag = max((w.abs_log2 for w in refs), default=0.0)
+        legs_speed = max((w.abs_log2 / max(1.0, float(w.end_ts - w.start_ts)) for w in refs), default=0.0)
+        bigger = best_mag > legs_mag and best_speed > legs_speed
+        result["postG"] = {
+            "moveLog2": round(best_mag, 6),
+            "biggerThanOppositeLegs": bool(bigger),
+            "basisLabels": [lab for (lab, w) in zip([l[2] for l in getattr(candidate, "labels", [])], pat) if w.direction == rev],
+        }
+        result["adaptationIds"].append("ADAPTATION_POST_G_PROXY")
+        detail += (
+            "; после G ход больше и быстрее ног B/D/F(H) — паттерн завершил ногу старшего паттерна"
+            if bigger
+            else "; после G ход не больше/не быстрее ног B/D/F(H) — возможна формирующаяся X-волна"
+        )
 
     result.update(status=status, stage=stage, detail=detail)
     if stage == 0:
@@ -386,8 +504,106 @@ def evaluate_confirmation(
 # ПРОВЕРКА ЖЁСТКИХ ПРАВИЛ ПАТТЕРНОВ NEoWave
 # =====================================================================
 
+def _price_range(w: Monowave) -> Tuple[float, float]:
+    return (min(w.start_price, w.end_price), max(w.start_price, w.end_price))
+
+
+def _ranges_overlap(a: Monowave, b: Monowave) -> bool:
+    al, ah = _price_range(a)
+    bl, bh = _price_range(b)
+    return min(ah, bh) > max(al, bl) + 1e-12
+
+
+def _in_range(price: float, a: Monowave) -> bool:
+    lo, hi = _price_range(a)
+    return lo - 1e-12 <= price <= hi + 1e-12
+
+
+def _closer(a: Monowave, b: Monowave) -> Tuple[float, float]:
+    """(меньшая/большая по цене, меньшая/большая по времени)."""
+    p = min(a.abs_log2, b.abs_log2) / max(a.abs_log2, b.abs_log2, 1e-9)
+    t = min(a.time_units, b.time_units) / max(a.time_units, b.time_units, 1)
+    return p, t
+
+
+# ---------------------------------------------------------------------
+# Импульсы (MEW гл. 5 + Q&A 2006/2010/2021/2022 + OptiNod impulse/terminal)
+# ---------------------------------------------------------------------
+
+def _impulse_essentials(w1: Monowave, w2: Monowave, w3: Monowave, w4: Monowave, w5: Monowave) -> Dict[str, bool]:
+    d = w1.direction
+    return {
+        "w2_no_full_retrace_w1": (w2.end_price - w1.start_price) * d > 0,
+        "w3_beyond_w1": (w3.end_price - w1.end_price) * d > 0,
+        "w3_longer_w2": w3.abs_log2 > w2.abs_log2 + 1e-12,
+        "w3_not_shortest": w3.abs_log2 > min(w1.abs_log2, w5.abs_log2) + 1e-12,
+        "w4_no_full_retrace_w3": (w4.end_price - w3.start_price) * d > 0,
+        "w5_at_least_382_w4": w5.abs_log2 >= 0.382 * w4.abs_log2 - 1e-9,
+    }
+
+
+def _impulse_ext_stats(w1: Monowave, w3: Monowave, w5: Monowave) -> Dict[str, Any]:
+    ranked = sorted([("1", w1), ("3", w3), ("5", w5)], key=lambda item: item[1].abs_log2, reverse=True)
+    longest, second, shortest = ranked[0], ranked[1], ranked[2]
+    book_ratio = longest[1].abs_log2 / max(second[1].abs_log2, 1e-9)
+    qa_ratio = longest[1].abs_log2 / max(shortest[1].abs_log2, 1e-9)
+    return {
+        "longest": longest[0],
+        "second": second[0],
+        "shortest": shortest[0],
+        "book_ratio": book_ratio,
+        "qa_ratio": qa_ratio,
+        "book_ok": book_ratio >= 1.618 - 1e-9,
+        "qa_ok": qa_ratio >= 1.618 - 1e-9,
+        # Кандидат в импульс: книга 1990 ИЛИ 2006 Q&A; оба стандарта показываются раздельно.
+        "ok": book_ratio >= 1.618 - 1e-9 or qa_ratio >= 1.618 - 1e-9,
+    }
+
+
+def _impulse_alternation_aspects(w2: Monowave, w4: Monowave, retr2: float, retr4: float) -> Dict[str, Any]:
+    price_ratio = min(w2.abs_log2, w4.abs_log2) / max(w2.abs_log2, w4.abs_log2, 1e-9)
+    time_ratio = min(w2.time_units, w4.time_units) / max(w2.time_units, w4.time_units, 1)
+    depth_ratio = min(retr2, retr4) / max(retr2, retr4, 1e-9)
+    # Порог 0.618 — рабочая эвристика VahaWave (WAVE_RULES.NEELY_ALTERNATION_THRESHOLD), не число Нили.
+    threshold = 0.618
+    aspects = {
+        "price": price_ratio < threshold,
+        "time": time_ratio < threshold,
+        "depth": depth_ratio < threshold,
+        "complexity": int(w2.complexity or 1) != int(w4.complexity or 1),
+        # Внутренняя конструкция волн в свингах не размечена — не выдумываем.
+        "construction": None,
+    }
+    return {
+        "aspects": aspects,
+        "alternates": any(v is True for v in aspects.values()),
+        "count": sum(1 for v in aspects.values() if v is True),
+    }
+
+
+def _terminal_shape_check(w1: Monowave, w3: Monowave, w5: Monowave, ext: Dict[str, Any]) -> Dict[str, Any]:
+    longest = ext["longest"]
+    ratio53 = w5.abs_log2 / max(w3.abs_log2, 1e-9)
+    ratio31 = w3.abs_log2 / max(w1.abs_log2, 1e-9)
+    flags: Dict[str, Any] = {"longest": longest, "w5_vs_w3": ratio53, "w3_vs_w1": ratio31}
+    if longest == "5":
+        span13 = abs(w3.end_price - w1.start_price)
+        sum13 = w1.abs_price + w3.abs_price
+        by_span = w5.abs_price >= span13 - 1e-9
+        by_sum = w5.abs_price >= sum13 - 1e-9
+        by_w3 = w3.abs_log2 <= 1.618 * w1.abs_log2 + 1e-9
+        flags.update({"by_span": by_span, "by_sum": by_sum, "w3_le_1618_w1": by_w3, "span13": span13, "sum13": sum13})
+        return {"ok": (by_span or by_sum) and by_w3, "label": "5th-Extension Expanding Terminal", "flags": flags}
+    if longest == "3":
+        flags["w5_le_618_w3"] = ratio53 <= 0.618 + 1e-9
+        return {"ok": flags["w5_le_618_w3"], "label": "3rd-Extension Terminal", "flags": flags}
+    flags["w5_shorter_w3"] = w5.abs_log2 < w3.abs_log2 - 1e-12
+    flags["w5_le_618_w3"] = ratio53 <= 0.618 + 1e-9
+    return {"ok": flags["w5_shorter_w3"] and flags["w5_le_618_w3"], "label": "1st-Extension Contracting Terminal", "flags": flags}
+
+
 def _check_impulses_5(legs: List[Monowave]) -> List[PatternMatch]:
-    """Проверяет 5 последних ног на Trending Impulsion и Terminal Impulsion по правилам NEoWave."""
+    """Trending Impulsion и Terminal Impulsion по формальным правилам NEoWave (MEW гл. 5, Q&A 2006/2021/2022)."""
     if len(legs) < 5:
         return []
     w1, w2, w3, w4, w5 = legs[-5:]
@@ -395,20 +611,26 @@ def _check_impulses_5(legs: List[Monowave]) -> List[PatternMatch]:
         return []
 
     d = w1.direction
-    # Базовые проверки Эллиотта: W2 не пробивает начало W1; W3 выходит за конец W1; W3 не самая короткая
-    if (d == 1 and (w2.end_price <= w1.start_price or w3.end_price <= w1.end_price)) or (
-        d == -1 and (w2.end_price >= w1.start_price or w3.end_price >= w1.end_price)
-    ):
+    essentials = _impulse_essentials(w1, w2, w3, w4, w5)
+    if not all(essentials.values()):
         return []
 
-    motive_lengths = sorted([w1.abs_log2, w3.abs_log2, w5.abs_log2])
-    if w3.abs_log2 <= motive_lengths[0] + 1e-9 and w3.abs_log2 < motive_lengths[1]:
-        return []  # W3 никогда не может быть самой короткой
+    sim_ok = (
+        check_similarity_and_balance(w1, w2)
+        and check_similarity_and_balance(w2, w3)
+        and check_similarity_and_balance(w3, w4)
+        and check_similarity_and_balance(w4, w5)
+    )
+    if not sim_ok:
+        return []
 
     retr2 = w2.abs_log2 / max(w1.abs_log2, 1e-9)
     retr4 = w4.abs_log2 / max(w3.abs_log2, 1e-9)
-    overlap_2_4 = (d == 1 and w4.end_price <= w1.end_price) or (d == -1 and w4.end_price >= w1.end_price)
-    ext_ratio = motive_lengths[2] / max(motive_lengths[1], 1e-9)
+    overlap_2_4 = _ranges_overlap(w2, w4)
+    ext = _impulse_ext_stats(w1, w3, w5)
+    alt = _impulse_alternation_aspects(w2, w4, retr2, retr4)
+    if not alt["alternates"]:
+        return []
 
     line_2_4 = TrendlineSpec(
         name="2-4",
@@ -426,83 +648,103 @@ def _check_impulses_5(legs: List[Monowave]) -> List[PatternMatch]:
         (w4.end_unit, w4.end_price, "4"),
         (w5.end_unit, w5.end_price, "5"),
     ]
-
+    alt_note = "Альтернация 2/4: " + ", ".join(k for k, v in alt["aspects"].items() if v is True)
+    ext_note = (
+        f"Растяжение: {ext['longest']}-я; книга (≥161.8% второй): {ext['book_ratio'] * 100:.1f}%"
+        f" {'✓' if ext['book_ok'] else '✗'}; 2006 Q&A (≥161.8% кратчайшей): {ext['qa_ratio'] * 100:.1f}%"
+        f" {'✓' if ext['qa_ok'] else '✗'}."
+    )
+    failure = w5.abs_log2 < w4.abs_log2 - 1e-12
+    truncation = (d == 1 and w5.end_price < w3.end_price) or (d == -1 and w5.end_price > w3.end_price)
     matches: List[PatternMatch] = []
 
-    # 1. TRENDING IMPULSION (:5-:3-:5-:3-:5)
-    # Проверка Правила Подобия и Баланса Нили (Rule of Similarity & Balance) для смежных волн
-    sim_ok = (
-        check_similarity_and_balance(w1, w2)
-        and check_similarity_and_balance(w2, w3)
-        and check_similarity_and_balance(w3, w4)
-        and check_similarity_and_balance(w4, w5)
-    )
-    if not overlap_2_4 and sim_ok and retr2 <= 0.65 and 0.25 <= retr4 <= 0.65:
-        # Правило времени NEoWave: коррекции сопоставимы по времени (при 3-м растяжении t(4) может быть < t(3), но >= 1/3)
-        t_strict = (w2.time_units >= w1.time_units) and (w4.time_units >= w3.time_units)
-        t_valid = (w2.time_units >= max(1, int(w1.time_units * 0.5))) and (w4.time_units >= max(1, int(w3.time_units * 0.33)))
-        ext_ok = ext_ratio >= 1.55  # С учётом дискретности единиц времени около 161.8%
-        if t_valid and ext_ok:
-            if w1.abs_log2 == motive_lengths[2]:
-                ext_name = "1-е растяжение (1st Extension)"
-            elif w3.abs_log2 == motive_lengths[2]:
-                ext_name = "3-е растяжение (3rd Extension)"
-            else:
-                ext_name = "5-е растяжение (5th Extension)"
-
-            truncation = (d == 1 and w5.end_price < w3.end_price) or (d == -1 and w5.end_price > w3.end_price)
-            if truncation and not (w3.abs_log2 == motive_lengths[2] and retr4 >= 0.58 and w4.abs_log2 > w2.abs_log2):
-                pass  # Неудача 5-й волны допустима только при 3-м растяжении и глубокой W4 > W2
-            else:
-                if truncation:
-                    ext_name += " + Усечение 5-й волны (5th Failure)"
-                # Проверка чередования (100% - retr2 ≈ retr4)
-                alt_diff = abs((1.0 - retr2) - retr4)
-                score = 81.0 + (4.0 if t_strict else 0.0) + (6.0 if alt_diff < 0.22 else 0.0) + (5.0 if ext_ratio >= 1.618 else 0.0)
-                target_corr = from_log2(w5.end_log2 - d * 0.50 * abs(w5.end_log2 - w1.start_log2))
-                matches.append(
-                    PatternMatch(
-                        name_ru=f"Трендовый Импульс ({'Бычий' if d == 1 else 'Медвежий'})",
-                        code="IMPULSE",
-                        subtype=ext_name,
-                        direction=d,
-                        expected_next_dir=-d,
-                        score=min(97.0, score),
-                        labels=labels,
-                        invalidation_price=w5.end_price,
-                        projected_target=target_corr,
-                        confirmation_line=line_2_4,
-                        is_final_leg=True,
-                        notes_ru=[
-                            f"Соблюдено отсутствие перекрытия W2–W4 и правило времени t(2)≥t(1), t(4)≥t(3).",
-                            f"Правило расширения выполнено ({ext_ratio * 100:.0f}% ≥ 161.8%): {ext_name}.",
-                            "Для подтверждения разворота (Type 1) ждём пробой линии 2–4 быстрее времени волны 5.",
-                        ],
-                    )
+    # 1. TRENDING IMPULSION (5-3-5-3-5; диапазоны W2 и W4 не перекрываются)
+    if not overlap_2_4:
+        # 2021 Q&A: t(2)/t(1) и t(4)/t(3) в [100%, 300%] включительно.
+        time_ok = (
+            w1.time_units <= w2.time_units <= 3 * w1.time_units
+            and w3.time_units <= w4.time_units <= 3 * w3.time_units
+        )
+        shape_ok = True
+        shape_note = ""
+        longest = ext["longest"]
+        if longest == "1":
+            shape_ok = retr2 < 0.382 and ext["shortest"] == "5"
+            shape_note = f"1-е растяжение: ретейсмент W2 {retr2 * 100:.1f}% < 38.2%, W5 — кратчайшая из 1/3/5."
+        elif longest == "5":
+            shape_ok = (
+                int(w4.complexity or 1) > int(w2.complexity or 1)
+                and w4.time_units > w2.time_units
+                and retr4 > retr2
+            )
+            shape_note = (
+                f"5-е растяжение: W4 сложнее ({w4.complexity}>{w2.complexity}), дольше ({w4.time_units}>{w2.time_units}) "
+                f"и глубже (ретейсмент W3 {retr4 * 100:.1f}% > W2 {retr2 * 100:.1f}%)."
+            )
+        elif longest == "3":
+            shape_note = (
+                f"3-е растяжение: W1/W3={w1.abs_log2 / max(w3.abs_log2, 1e-9) * 100:.1f}% (обычно <61.8%),"
+                f" W5/W3={w5.abs_log2 / max(w3.abs_log2, 1e-9) * 100:.1f}% (обычно <61.8%)."
+            )
+        if time_ok and ext["ok"] and shape_ok:
+            ext_name = f"{longest}-е растяжение ({'1st' if longest == '1' else ('3rd' if longest == '3' else '5th')} Extension)"
+            if failure:
+                ext_name += " + 5th Failure"
+            elif truncation:
+                ext_name += " + усечение 5-й"
+            score = 81.0 + (4.0 if (w1.time_units * 2 <= w2.time_units <= 3 * w1.time_units and w3.time_units * 2 <= w4.time_units <= 3 * w3.time_units) else 0.0)
+            score += 5.0 if alt["count"] >= 2 else 0.0
+            score += 5.0 if (ext["book_ok"] and ext["qa_ok"]) else 0.0
+            target_corr = from_log2(w5.end_log2 - d * 0.50 * abs(w5.end_log2 - w1.start_log2))
+            matches.append(
+                PatternMatch(
+                    name_ru=f"Трендовый Импульс ({'Бычий' if d == 1 else 'Медвежий'})",
+                    code="IMPULSE",
+                    subtype=ext_name,
+                    direction=d,
+                    expected_next_dir=-d,
+                    score=min(97.0, score),
+                    labels=labels,
+                    invalidation_price=w5.end_price,
+                    projected_target=target_corr,
+                    confirmation_line=line_2_4,
+                    is_final_leg=True,
+                    notes_ru=[
+                        "Essential impulse rules: W2 не ретестирует W1 полностью, W3 длиннее W2 и не кратчайшая, W4 не ретестирует W3 полностью, W5 ≥38.2% W4.",
+                        f"W2/W1 {w2.time_units}/{w1.time_units} ед. ({w2.time_units / max(1, w1.time_units) * 100:.0f}%), W4/W3 {w4.time_units}/{w3.time_units} ед. ({w4.time_units / max(1, w3.time_units) * 100:.0f}%): правило 100–300% (2021 Q&A) выполнено.",
+                        ext_note,
+                        shape_note,
+                        alt_note,
+                        "Подтверждение Type 1: пробой линии 2–4, затем ретейсмент по типу растяжения в срок ≤ t(5).",
+                    ],
                 )
+            )
 
-    # 2. TERMINAL IMPULSION (:3-:3-:3-:3-:3 — всегда финал старшего тренда!)
-    if overlap_2_4 and sim_ok and retr2 < 0.99 and (
-        (d == 1 and w4.end_price > w2.end_price) or (d == -1 and w4.end_price < w2.end_price)
-    ):
-        # В Терминале Нили обязательна чёткая сходящаяся (W1>W3>W5) или расширяющаяся (W5>W3>W1 / 3rd-ext) геометрия
-        is_contracting_term = w1.abs_log2 > w3.abs_log2 > w5.abs_log2
-        is_expanding_term = w5.abs_log2 > w3.abs_log2 > w1.abs_log2
-        is_3rd_ext_term = w3.abs_log2 == motive_lengths[2] and ext_ratio >= 1.45
-        if is_contracting_term or is_expanding_term or is_3rd_ext_term:
-            if is_3rd_ext_term:
-                term_type = "3rd-Extension Terminal"
-            elif is_expanding_term:
-                term_type = "5th-Extension Expanding Terminal"
-            else:
-                term_type = "1st-Extension Contracting Terminal"
-
-            truncation = (d == 1 and w5.end_price < w3.end_price) or (d == -1 and w5.end_price > w3.end_price)
-            if truncation:
+    # 2. TERMINAL IMPULSION (3-3-3-3-3; диапазоны W2 и W4 обязательно перекрываются; только финал старшего паттерна)
+    if overlap_2_4:
+        tri = _terminal_shape_check(w1, w3, w5, ext)
+        if tri["ok"]:
+            term_type = tri["label"]
+            if failure:
                 term_type += " (5th-Failure Terminal)"
-
-            score = 83.0
-            # Терминал обязан полностью (100%) откатиться обратно к старту W1 за меньшее время!
+            elif truncation:
+                term_type += " (усечение 5-й)"
+            warnings: List[str] = []
+            r21 = w2.time_units / max(1, w1.time_units)
+            r43 = w4.time_units / max(1, w3.time_units)
+            if r21 > 5.0 or r43 > 5.0:
+                warnings.append(f"Время W2/W1={r21 * 100:.0f}%, W4/W3={r43 * 100:.0f}%: превышение 500% — предупреждение (Q&A 2021), не отмена.")
+            flags = tri["flags"]
+            if ext["longest"] == "5":
+                shape_note = (
+                    f"W5 самая длинная: ≥ span(старт W1 → конец W3) {flags['by_span']}, ≥ W1+W3 {flags['by_sum']};"
+                    f" W3 ≤161.8% W1: {flags['w3_le_1618_w1']}."
+                )
+            elif ext["longest"] == "3":
+                shape_note = f"W3 самая длинная; W5/W3={flags['w5_vs_w3'] * 100:.1f}% ≤61.8%."
+            else:
+                shape_note = f"W1 самая длинная; W5/W3={flags['w5_vs_w3'] * 100:.1f}% ≤61.8%, W5 < W3."
+            score = 83.0 + (3.0 if ext["ok"] else 0.0) + (3.0 if alt["count"] >= 2 else 0.0)
             matches.append(
                 PatternMatch(
                     name_ru=f"Терминальный Импульс ({'Вершина истощения' if d == 1 else 'Дно истощения'})",
@@ -510,15 +752,20 @@ def _check_impulses_5(legs: List[Monowave]) -> List[PatternMatch]:
                     subtype=term_type,
                     direction=d,
                     expected_next_dir=-d,
-                    score=score,
+                    score=min(97.0, score),
                     labels=labels,
                     invalidation_price=w5.end_price,
                     projected_target=w1.start_price,
                     confirmation_line=line_2_4,
                     is_final_leg=True,
                     notes_ru=[
-                        f"Обязательное перекрытие волн 2 и 4 и Подобие/Баланс подтверждены: {term_type}.",
-                        "Терминал возникает ТОЛЬКО в конце тренда и даёт резкий возврат на 100% к началу W1!",
+                        "Terminal: те же essential impulse rules, но диапазоны W2 и W4 перекрываются (по high/low).",
+                        "Терминал допустим только в конце старшего паттерна (W5 импульса или Wc коррекции), не в W1/Wa.",
+                        shape_note,
+                        ext_note,
+                        alt_note,
+                        *warnings,
+                        "Подтверждение: полный возврат к старту за ≤50% времени формирования и экстремум не превышен ≥2× времени формирования.",
                     ],
                 )
             )
@@ -526,9 +773,28 @@ def _check_impulses_5(legs: List[Monowave]) -> List[PatternMatch]:
     return matches
 
 
+# ---------------------------------------------------------------------
+# Треугольники (MEW гл. 11 + Q&A: нейтральный, 2007 thrust, вариации)
+# ---------------------------------------------------------------------
+
+def _bd_alternation(wb: Monowave, wd: Monowave, standard_b_greater: bool) -> Tuple[str, bool]:
+    """Альтернация B/D по цене и времени (QOW 6/3855)."""
+    cmp_p = 1 if wb.abs_log2 > wd.abs_log2 + 1e-12 else (-1 if wd.abs_log2 > wb.abs_log2 + 1e-12 else 0)
+    cmp_t = 1 if wb.time_units > wd.time_units else (-1 if wd.time_units > wb.time_units else 0)
+    std_sign = 1 if standard_b_greater else -1
+    if cmp_p == std_sign and cmp_t == std_sign:
+        return ("Standard Alternation (B > D)" if standard_b_greater else "Standard Alternation (B < D)"), True
+    if cmp_p == -std_sign and cmp_t == -std_sign:
+        return ("Reverse Alternation (D > B)" if standard_b_greater else "Reverse Alternation (B > D)"), True
+    return "смешанная альтернация B/D (цена и время расходятся)", False
+
+
 def _check_triangles_5(legs: List[Monowave]) -> List[PatternMatch]:
     """
-    Проверяет все 6 вариаций Треугольников NEoWave (Contracting, Neutral, Expanding × Standard / Reverse Alternation).
+    Пятиногный треугольник NEoWave (все ноги :3 в идеале; движок проверяет цену/время):
+    ровно 5 чередующихся ног A–E; B/A в [38.2%, 261.8%]; минимум 3 из B,C,D,E ретестируют ≥50%
+    предыдущей ноги; B и D перекрываются по цене; D не пробивает линию A–C; t(E) ≤ t(B)+t(C)+t(D);
+    тип — строго по самой длинной из A/C/E: A → Contracting, C → Neutral, E → Expanding.
     """
     if len(legs) < 5:
         return []
@@ -536,23 +802,33 @@ def _check_triangles_5(legs: List[Monowave]) -> List[PatternMatch]:
     if not (wa.direction == wc.direction == we.direction and wb.direction == wd.direction and wa.direction != wb.direction):
         return []
 
-    # Запрет QOW 1075: wave-A не может быть самой длинной по времени среди (A, B, C)
-    if wa.time_units > wb.time_units and wa.time_units > wc.time_units:
+    d = wa.direction
+    if wa.abs_log2 <= 0 or wb.abs_log2 <= 0:
+        return []
+    b_over_a = wb.abs_log2 / wa.abs_log2
+    if not (0.382 - 1e-9 <= b_over_a <= 2.618 + 1e-9):
         return []
 
-    # Запрет: wave-C никогда не бывает самой короткой ни по цене, ни по времени
-    if wc.abs_log2 <= min(wa.abs_log2, wb.abs_log2, wd.abs_log2, we.abs_log2) + 1e-9:
-        return []
-    if wc.time_units < min(wa.time_units, wb.time_units, wd.time_units, we.time_units):
-        return []
-
-    # Обязательный инвариант всех Треугольников: вертикальное перекрытие ценовых диапазонов B и D
-    b_low, b_high = min(wb.start_price, wb.end_price), max(wb.start_price, wb.end_price)
-    d_low, d_high = min(wd.start_price, wd.end_price), max(wd.start_price, wd.end_price)
-    if min(b_high, d_high) <= max(b_low, d_low):
+    legs4 = (wb, wc, wd, we)
+    retr = [legs4[i].abs_log2 / max((wa, wb, wc, wd)[i].abs_log2, 1e-9) for i in range(4)]
+    retr_count = sum(1 for r in retr if r >= 0.5 - 1e-9)
+    if retr_count < 3:
         return []
 
-    # Правило Подобия и Баланса для смежных ног треугольника
+    if not _ranges_overlap(wb, wd):
+        return []
+
+    # D не пробивает линию A–C (граница противоположной стороны треугольника)
+    line_ac = TrendlineSpec("A-C", wa.end_unit, wa.end_price, wa.end_log2, wc.end_unit, wc.end_price, wc.end_log2)
+    line_bd = TrendlineSpec("B-D", wb.end_unit, wb.end_price, wb.end_log2, wd.end_unit, wd.end_price, wd.end_log2)
+    ac_at_d = line_ac.price_at(wd.end_unit)
+    if (d == 1 and wd.end_price >= ac_at_d) or (d == -1 and wd.end_price <= ac_at_d):
+        return []
+
+    # QOW 24: t(E) <= t(B) + t(C) + t(D), без эвристики +15%
+    if we.time_units > wb.time_units + wc.time_units + wd.time_units:
+        return []
+
     if not (
         check_similarity_and_balance(wa, wb)
         and check_similarity_and_balance(wb, wc)
@@ -561,50 +837,79 @@ def _check_triangles_5(legs: List[Monowave]) -> List[PatternMatch]:
     ):
         return []
 
-    # Проверка: wave-D не должна грубо пробивать линию A-C (граница противоположной стороны треугольника)
-    line_ac = TrendlineSpec("A-C", wa.end_unit, wa.end_price, wa.end_log2, wc.end_unit, wc.end_price, wc.end_log2)
-    line_bd = TrendlineSpec("B-D", wb.end_unit, wb.end_price, wb.end_log2, wd.end_unit, wd.end_price, wd.end_log2)
-    ac_at_d = line_ac.price_at(wd.end_unit)
-    if (wa.direction == 1 and wd.end_price >= ac_at_d) or (wa.direction == -1 and wd.end_price <= ac_at_d):
-        return []
+    odd = [("A", wa), ("C", wc), ("E", we)]
+    longest_odd = max(odd, key=lambda item: item[1].abs_log2)[0]
+    widest_log = max(w.abs_log2 for w in (wa, wb, wc, wd, we))
+    ac_slope = (wc.end_log2 - wa.end_log2) / max(1, wc.end_unit - wa.end_unit) if wc.end_unit != wa.end_unit else 0.0
+    bd_slope = (wd.end_log2 - wb.end_log2) / max(1, wd.end_unit - wb.end_unit) if wd.end_unit != wb.end_unit else 0.0
+    opposite_lines = ac_slope * bd_slope < 0
+    same_dir_lines = (ac_slope > 0 and bd_slope > 0) or (ac_slope < 0 and bd_slope < 0)
+    m = (wa.abs_log2, wb.abs_log2, wc.abs_log2, wd.abs_log2, we.abs_log2)
 
-    # Классификация СТРОГО по самой длинной по цене волне из (A, C, E)
-    odd_max = max(wa.abs_log2, wc.abs_log2, we.abs_log2)
-    widest_log = max(wa.abs_log2, wb.abs_log2, wc.abs_log2, wd.abs_log2, we.abs_log2)
-    d = wa.direction
-
-    if wa.abs_log2 == odd_max and we.abs_log2 < wc.abs_log2:
-        # Contracting Triangle: в Contracting t(C) > t(A) обязательно, а wave-A самая быстрая из нечётных
+    if longest_odd == "A":
+        # Contracting: A — самая длинная из A/C/E, E — самая маленькая нога по цене, t(C) >= t(A)
+        if we.abs_log2 > min(m) + 1e-12:
+            return []
         if wc.time_units < wa.time_units:
             return []
+        if b_over_a <= 1.0 and opposite_lines and wd.abs_log2 < wc.abs_log2 and we.abs_log2 < wd.abs_log2:
+            apex = _line_apex(line_ac, line_bd)
+            within = False
+            if apex is not None:
+                mid_u = (wa.start_unit + wa.end_unit) / 2.0
+                within = abs(apex[0] - mid_u) <= 0.618 * max(1, wa.time_units)
+            variation = "Horizontal" if within else "Contracting (апекс вне 61.8% середины A)"
+        elif b_over_a > 1.0 and b_over_a <= 2.618 + 1e-9 and wc.abs_log2 < wb.abs_log2 and wd.abs_log2 < wc.abs_log2 and we.abs_log2 < wd.abs_log2 and opposite_lines:
+            variation = "Irregular"
+        elif b_over_a > 1.0 and wb.abs_log2 >= max(m) - 1e-12 and wc.abs_log2 < wb.abs_log2 and wd.abs_log2 > wc.abs_log2 and we.abs_log2 < wd.abs_log2 and same_dir_lines:
+            variation = "Running"
+        else:
+            variation = "Contracting (вариация не выделена)"
         tri_cat = "Сжимающийся Треугольник (Contracting)"
-        alt_mode = "Standard Alternation (B > D)" if wb.abs_log2 >= wd.abs_log2 else "Reverse Alternation (D > B)"
-        thrust_mult = 1.00
-        thrust_dir = -d  # Выброс из сжимающегося треугольника всегда противоположен волне A!
-    elif wc.abs_log2 == odd_max and wc.abs_log2 <= 2.62 * wa.abs_log2 and we.abs_log2 < wc.abs_log2:
-        # NEoWave Neutral Triangle (открытие Нили середины 1990-х!)
-        if min(wa.abs_log2, we.abs_log2) < 0.36 * wc.abs_log2:
-            return []
-        tri_cat = "Нейтральный Треугольник (Neutral Triangle)"
-        alt_mode = "Standard Alternation (B < D)" if wb.abs_log2 <= wd.abs_log2 else "Reverse Alternation (B > D)"
-        thrust_mult = 0.75
+        alt_mode, _alt_ok = _bd_alternation(wb, wd, standard_b_greater=True)
         thrust_dir = -d
-    elif we.abs_log2 == odd_max and wc.abs_log2 > wa.abs_log2 and wc.time_units >= wa.time_units:
-        # Expanding Triangle: обязательное реальное расхождение экстремумов (C за A, D за B, E за C)!
+        if variation == "Horizontal":
+            thrust_mult, thrust_cap = 1.0, "75–125% самой длинной ноги (Chapter 10)"
+        elif variation == "Irregular":
+            thrust_mult, thrust_cap = 1.618, "до ~161.8% самой длинной ноги (2007 Q&A, firm rule для B/4)"
+        elif variation == "Running":
+            thrust_mult, thrust_cap = 1.618, "до ~161.8% в B/4 (2007 Q&A); 261.8% только non-limiting"
+        else:
+            thrust_mult, thrust_cap = 1.0, "75–125% самой длинной ноги"
+        base_score = 85.0
+    elif longest_odd == "C":
+        # Neutral (Q&A, не в книге): A и E >= 38.2% C; C <= 261.8% A; B и D перекрываются (уже проверено)
+        if wa.abs_log2 < 0.382 * wc.abs_log2 - 1e-9 or we.abs_log2 < 0.382 * wc.abs_log2 - 1e-9:
+            return []
+        if wc.abs_log2 > 2.618 * wa.abs_log2 + 1e-9:
+            return []
+        variation = "Neutral"
+        tri_cat = "Нейтральный Треугольник (Neutral Triangle)"
+        alt_mode, _alt_ok = _bd_alternation(wb, wd, standard_b_greater=False)
+        thrust_dir = -d
+        thrust_mult, thrust_cap = 0.75, "около 75% самой длинной ноги (обычно C, но может быть B или D)"
+        base_score = 85.0
+    elif longest_odd == "E":
+        # Expanding: E длиннее C > A; C 101–161.8% A (редко до 261.8%); A или B — самая маленькая нога;
+        # реальное расхождение экстремумов C за A, D за B, E за C
+        if not (wc.abs_log2 > wa.abs_log2 and we.abs_log2 > wc.abs_log2):
+            return []
+        if not (1.0 - 1e-9 <= wc.abs_log2 / wa.abs_log2 <= 2.618 + 1e-9):
+            return []
+        if wb.abs_log2 > max(wa.abs_log2, wc.abs_log2) + 1e-12 and min(wa.abs_log2, wb.abs_log2) > min(m) + 1e-12:
+            return []
         c_breaks_a = (d == 1 and wc.end_price > wa.end_price) or (d == -1 and wc.end_price < wa.end_price)
         d_breaks_b = (d == 1 and wd.end_price < wb.end_price) or (d == -1 and wd.end_price > wb.end_price)
         e_breaks_c = (d == 1 and we.end_price > wc.end_price) or (d == -1 and we.end_price < wc.end_price)
         if not (c_breaks_a and d_breaks_b and e_breaks_c):
             return []
+        variation = "Expanding"
         tri_cat = "Расширяющийся Треугольник (Expanding)"
-        alt_mode = "Standard Alternation (D > B)" if wd.abs_log2 >= wb.abs_log2 else "Reverse Alternation (B > D)"
-        thrust_mult = 0.50
+        alt_mode, _alt_ok = _bd_alternation(wb, wd, standard_b_greater=False)
         thrust_dir = -d
+        thrust_mult, thrust_cap = 0.75, "thrust < E; при превышении E — пересмотр позиции (кроме последней ноги большой коррекции)"
+        base_score = 80.0
     else:
-        return []
-
-    # Проверка времени финальной волны E: t(E) <= t(B) + t(C) + t(D) (с допуском Supplemental Time +15%)
-    if we.time_units > int(1.15 * (wb.time_units + wc.time_units + wd.time_units)):
         return []
 
     target_price = from_log2(we.end_log2 + thrust_dir * thrust_mult * widest_log)
@@ -615,44 +920,116 @@ def _check_triangles_5(legs: List[Monowave]) -> List[PatternMatch]:
         (wd.end_unit, wd.end_price, "D"),
         (we.end_unit, we.end_price, "E"),
     ]
-    b_exceeds_a = wb.abs_log2 > wa.abs_log2
-    extra_note = "Волна B длиннее A по цене — сигнал повышенной мощности выброса (thrust)!" if b_exceeds_a else "Перекрытие волн B и D подтверждено."
-
-    base_tri_score = 78.0 if "Expanding" in tri_cat else 85.0
+    notes = [
+        f"Кандидат: 5 ног (в идеале все :3 — подструктура в свингах не проверяется); B/A={b_over_a * 100:.1f}% в [38.2%, 261.8%]; ретейсмент ≥50% у {retr_count} из 4 ног; B и D перекрываются; D не пробил A–C.",
+        f"Тип по самой длинной из A/C/E: {tri_cat}; вариация: {variation}; альтернация B/D: {alt_mode}.",
+        f"Время: t(E)={we.time_units} ≤ t(B)+t(C)+t(D)={wb.time_units + wc.time_units + wd.time_units} (QOW 24).",
+        f"Ожидаемый thrust ≈ {int(round(thrust_mult * 100))}% широчайшей ноги ({thrust_cap}) к {target_price:.2f}; в limiting-позиции (B/4) — 20–40% времени формирования.",
+    ]
     return [
         PatternMatch(
             name_ru=tri_cat,
             code="TRIANGLE",
-            subtype=alt_mode,
+            subtype=f"{alt_mode} · {variation}",
             direction=d,
             expected_next_dir=thrust_dir,
-            score=base_tri_score + (3.0 if b_exceeds_a else 0.0),
+            score=base_score + (3.0 if variation in ("Horizontal", "Irregular", "Running") else 0.0),
             labels=labels,
             invalidation_price=we.end_price,
             projected_target=target_price,
             confirmation_line=line_bd,
             is_final_leg=True,
-            notes_ru=[
-                f"Вариация: {alt_mode}. {extra_note}",
-                f"Ожидаемый пост-треугольный выброс (thrust ≈ {int(thrust_mult * 100)}% широчайшей ноги) к {target_price:.2f} за 20–40% времени треугольника.",
-            ],
+            notes_ru=notes,
         )
     ]
 
 
+def _line_slope_at_end(line: TrendlineSpec) -> float:
+    if line.u2 == line.u1:
+        return 0.0
+    return (line.log2_val - line.log1) / float(line.u2 - line.u1)
+
+
+def _line_apex(l1: TrendlineSpec, l2: TrendlineSpec) -> Optional[Tuple[float, float]]:
+    """Пересечение двух логарифмических линий: (time_unit, price) или None для параллельных."""
+    s1, s2 = _line_slope_at_end(l1), _line_slope_at_end(l2)
+    if abs(s1 - s2) < 1e-12:
+        return None
+    u = (l2.log1 - l1.log1 + s1 * l1.u1 - s2 * l2.u1) / (s1 - s2)
+    p = from_log2(l1.log1 + s1 * (u - l1.u1))
+    if not math.isfinite(p) or p <= 0:
+        return None
+    return u, p
+
+
+# ---------------------------------------------------------------------
+# Зигзаги и плоскости (MEW гл. 11 + Q&A 2007/2008/2021 + OptiNod)
+# ---------------------------------------------------------------------
+
+def _zigzag_variation(ratio_c_a: float) -> Tuple[str, str]:
+    if ratio_c_a < 0.618 - 1e-9:
+        return "truncated (усечённый)", "подтверждение: ретейсмент ≥81% всего зигзага до пробоя конца C"
+    if ratio_c_a <= 1.618 + 1e-9:
+        return "normal (нормальный)", "подтверждение: 0–B и полный ретейсмент C в срок ≤ t(C)"
+    return (
+        "elongated (удлинённый)",
+        "подтверждение: ретейсмент ≥61.8% C до пробоя конца C; сначала проверять импульс 1-2-3; "
+        "обычно внутри треугольника/терминала; конфликт с лимитом 2021 Q&A ~161.8%",
+    )
+
+
+def _flat_variation(wa: Monowave, wb: Monowave, wc: Monowave, retr_b: float, ratio_c_a: float, ratio_c_b: float) -> Tuple[Optional[str], List[str]]:
+    """Вариация плоскости по B/A и C/B (MEW гл. 11, OptiNod «Flats»)."""
+    notes: List[str] = []
+    c_retests_b = ratio_c_b >= 1.0 - 1e-9
+    c_enters_a = _in_range(wc.end_price, wa)
+    if retr_b > 1.382 + 1e-9 and c_retests_b:
+        return None, ["B/A > 138.2%: волна C не может полностью ретестировать B — это не плоскость"]
+    if ratio_c_a > 2.618 + 1e-9:
+        return None, ["C/A > 261.8%: за пределом удлинённой плоскости"]
+    if ratio_c_a > 1.618 + 1e-9:
+        c_biggest = wc.abs_log2 > max(wa.abs_log2, wb.abs_log2) + 1e-12 and wc.time_units > max(wa.time_units, wb.time_units)
+        if not c_biggest:
+            notes.append("удлинённая плоскость: C должна быть больше A и B и по цене, и по времени (здесь не выполняется)")
+        notes.append("удлинённая плоскость допустима только как нога треугольника/диаметрика/симметрика или этап сложной коррекции")
+        return "Удлинённая Плоскость (Elongated Flat)", notes
+    if retr_b > 1.0 + 1e-9:
+        if c_retests_b:
+            if retr_b > 1.236 + 1e-9:
+                notes.append("B/A > 123.6%: C редко полностью ретестирует B")
+            return "Неправильная Плоскость (Irregular Flat)", notes
+        if c_enters_a:
+            notes.append("Irregular failure: C входит в диапазон A, не ретестируя весь B; следующий импульс обычно 1.618× предыдущего")
+            return "Неправильная с неудачей (Irregular Failure Flat)", notes
+        p_sim, t_sim = _closer(wa, wc)
+        if wb.abs_log2 > max(wa.abs_log2, wc.abs_log2) and p_sim >= 0.618 - 1e-9 and t_sim >= 0.618 - 1e-9:
+            notes.append("Running: следующий ход должен быть быстрее и длиннее предыдущего (обычно ≥161.8% предыдущего импульса)")
+            return "Бегущая Плоскость (Running Flat)", notes
+        notes.append("сильный B, C вне диапазона A, но A и C не похожи по цене и времени — running не подтверждён")
+        return "Сильная Плоскость (Strong B Flat)", notes
+    weak = retr_b < 0.81 - 1e-9
+    if ratio_c_b < 1.0 - 1e-9:
+        return ("Слабая Плоскость: двойная неудача (Weak B, Double Failure)" if weak else "Обычная Плоскость: неудача C (Normal B, C-Failure)"), notes
+    if ratio_c_b <= 1.382 + 1e-9:
+        return ("Слабая Плоскость: неудача B (Weak B, B-Failure)" if weak else "Обычная Плоскость (Normal B, Common Flat)"), notes
+    return ("Слабая Плоскость: удлинённая по C/B (Weak B, C/B > 138.2%)" if weak else "Обычная Плоскость: удлинённая по C/B (Normal B, C/B > 138.2%)"), notes
+
+
 def _check_zigzag_or_flat_3(legs: List[Monowave]) -> List[PatternMatch]:
-    """Проверяет 3 последние ноги на Zigzag и все виды Flats по строгим правилам времени NEoWave."""
+    """Zigzag (5-3-5) и Flat (3-3-5) по формальным правилам NEoWave (MEW гл. 11 + Q&A 2007/2008/2021)."""
     if len(legs) < 3:
         return []
     wa, wb, wc = legs[-3:]
     if not (wa.direction == wc.direction and wa.direction != wb.direction):
         return []
+    if wa.abs_log2 <= 0 or wb.abs_log2 <= 0:
+        return []
 
-    # Строжайшее правило времени NEoWave (QOW 113 / 1075 / Glossary):
-    # Если wave-B занимает МЕНЬШЕ времени, чем wave-A, то ни Зигзаг, ни Плоскость НЕ формируются!
+    # t(B) не может быть меньше t(A) (2008 Q&A) — для зигзагов и плоскостей
     if wb.time_units < wa.time_units:
         return []
-    if wc.time_units > (wa.time_units + wb.time_units) * 1.15:
+    # 2021 Q&A: время C не больше суммы времён A и B (исключения — треугольники/терминалы)
+    if wc.time_units > wa.time_units + wb.time_units:
         return []
     if not (check_similarity_and_balance(wa, wb) and check_similarity_and_balance(wb, wc)):
         return []
@@ -660,6 +1037,7 @@ def _check_zigzag_or_flat_3(legs: List[Monowave]) -> List[PatternMatch]:
     d = wa.direction
     retr_b = wb.abs_log2 / max(wa.abs_log2, 1e-9)
     ratio_c_a = wc.abs_log2 / max(wa.abs_log2, 1e-9)
+    ratio_c_b = wc.abs_log2 / max(wb.abs_log2, 1e-9)
     line_0b = TrendlineSpec("0-B", wa.start_unit, wa.start_price, wa.start_log2, wb.end_unit, wb.end_price, wb.end_log2)
     labels = [
         (wa.end_unit, wa.end_price, "A"),
@@ -667,69 +1045,81 @@ def _check_zigzag_or_flat_3(legs: List[Monowave]) -> List[PatternMatch]:
         (wc.end_unit, wc.end_price, "C"),
     ]
     out: List[PatternMatch] = []
+    c_passes_a = (wc.end_price - wa.end_price) * d > 0
+    # 2021 Q&A: цена C ≤ ~161.8% большего из A и B (кроме треугольников/терминалов)
+    price_limit_2021 = 1.618 * max(wa.abs_log2, wb.abs_log2) + 1e-9
+    limit_2021_ok = wc.abs_log2 <= price_limit_2021
 
-    if retr_b < 0.618 and wc.time_units >= wa.time_units and 0.382 <= ratio_c_a <= 1.65:
+    # ZIGZAG: B/A ≤ 61.8% (и ≥ 1%), C проходит за конец A, C/A в [38.2%, ...]
+    if 0.01 - 1e-9 <= retr_b < 0.618 - 1e-9 and c_passes_a and ratio_c_a >= 0.382 - 1e-9:
+        var, var_note = _zigzag_variation(ratio_c_a)
+        notes = [
+            f"B/A={retr_b * 100:.1f}% (1%–61.8%), C проходит за конец A; C/A={ratio_c_a * 100:.1f}% (по собственной длине C) → {var}.",
+            f"Время: t(B)={wb.time_units} ≥ t(A)={wa.time_units}; t(C)={wc.time_units} ≤ t(A)+t(B)={wa.time_units + wb.time_units} (2021 Q&A).",
+            f"Вариация {var}: {var_note}.",
+        ]
+        if not limit_2021_ok:
+            notes.append(f"2021 Q&A: C/A={ratio_c_a * 100:.1f}% > 161.8% большего из A и B — конфликт стандартов (elongated допустим по книге/гл. 11).")
         out.append(
             PatternMatch(
                 name_ru=f"Зигзаг A-B-C ({'Восходящий' if d == 1 else 'Нисходящий'})",
                 code="ZIGZAG",
-                subtype=f"B = {retr_b * 100:.0f}% A, C = {ratio_c_a * 100:.0f}% A",
+                subtype=f"{var} · B = {retr_b * 100:.0f}% A, C = {ratio_c_a * 100:.0f}% A",
                 direction=d,
                 expected_next_dir=-d,
-                score=79.0,
+                score=79.0 + (3.0 if var.startswith("normal") else 0.0),
                 labels=labels,
                 invalidation_price=wc.end_price,
                 projected_target=wa.start_price,
                 confirmation_line=line_0b,
                 is_final_leg=True,
-                notes_ru=[
-                    f"Временные правила Зигзага соблюдены: t(B) ≥ t(A) и t(C) ≥ t(A).",
-                    "Пробой линии 0–B быстрее длительности волны C подтвердит старт нового импульса.",
-                ],
+                notes_ru=notes,
             )
         )
-    elif 0.618 <= retr_b <= 1.65 and 0.382 <= ratio_c_a <= 2.62:
-        if ratio_c_a > 1.618:
-            flat_sub = "Удлинённая Плоскость (Elongated Flat — часть сложной структуры)"
-        elif retr_b > 1.05 and ratio_c_a < retr_b:
-            flat_sub = "Бегущая / Сильная Плоскость (Running / Strong Flat — предвестник мощного тренда!)"
-        elif retr_b > 1.01:
-            flat_sub = "Неправильная Плоскость (Irregular Flat)"
-        else:
-            flat_sub = "Стандартная Плоскость (Regular Flat)"
-
-        target = from_log2(wc.end_log2 - d * max(wa.abs_log2, wb.abs_log2) * (1.618 if retr_b > 1.0 else 1.0))
-        out.append(
-            PatternMatch(
-                name_ru="Плоская коррекция (Flat A-B-C)",
-                code="FLAT",
-                subtype=flat_sub,
-                direction=d,
-                expected_next_dir=-d,
-                score=80.0 + (4.0 if retr_b > 1.02 else 0.0),
-                labels=labels,
-                invalidation_price=wc.end_price,
-                projected_target=target,
-                confirmation_line=line_0b,
-                is_final_leg=True,
-                notes_ru=[
-                    f"Откат B = {retr_b * 100:.0f}% от A при t(B) ≥ t(A): {flat_sub}.",
-                    "Чем сильнее волна B во Flat, тем мощнее последующий импульс после пробоя линии 0–B.",
-                ],
+    # FLAT: B/A ≥ 61.8%, C ≥ 38.2% A, t(C) > t(A) всегда (2008 Q&A), C/A ≤ 261.8%
+    if retr_b >= 0.618 - 1e-9 and ratio_c_a >= 0.382 - 1e-9 and wc.time_units > wa.time_units:
+        flat_sub, notes = _flat_variation(wa, wb, wc, retr_b, ratio_c_a, ratio_c_b)
+        if flat_sub:
+            notes = [
+                f"B/A={retr_b * 100:.1f}% (≥61.8%), C/A={ratio_c_a * 100:.1f}%, C/B={ratio_c_b * 100:.1f}% → {flat_sub}.",
+                f"Время: t(B)={wb.time_units} ≥ t(A)={wa.time_units}; t(C)={wc.time_units} > t(A) и ≤ t(A)+t(B)={wa.time_units + wb.time_units} (2008/2021 Q&A).",
+                f"Цена C: 2007 Q&A — common ≤161.8% A, elongated ≤~261.8% A; 2021 Q&A — ≤~161.8% большего из A и B ({'выполнен' if limit_2021_ok else 'превышен'}).",
+                *notes,
+            ]
+            target = from_log2(wc.end_log2 - d * max(wa.abs_log2, wb.abs_log2) * (1.618 if retr_b > 1.0 else 1.0))
+            out.append(
+                PatternMatch(
+                    name_ru="Плоская коррекция (Flat A-B-C)",
+                    code="FLAT",
+                    subtype=flat_sub,
+                    direction=d,
+                    expected_next_dir=-d,
+                    score=80.0 + (4.0 if retr_b > 1.02 else 0.0) + (2.0 if flat_sub.startswith("Обычная Плоскость (Normal B, Common") else 0.0),
+                    labels=labels,
+                    invalidation_price=wc.end_price,
+                    projected_target=target,
+                    confirmation_line=line_0b,
+                    is_final_leg=True,
+                    notes_ru=notes,
+                )
             )
-        )
 
     return out
 
 
+# ---------------------------------------------------------------------
+# Диаметрик (7 ног A–G) и Симметрик (9 ног A–I) — Q&A Нили, не в книге
+# ---------------------------------------------------------------------
+
 def _check_diametric_7(legs: List[Monowave]) -> List[PatternMatch]:
     """
-    Эксклюзивный паттерн NEoWave: 7-волновой Диаметрик (A-B-C-D-E-F-G).
-    Правила:
-    - Сложность всего паттерна <= 55 моноволн (QOW 875).
-    - Временная симметрия минимум у 5 из 7 сегментов (в пределах [0.618 .. 1.618] от медианного времени).
-    - Средняя волна D никогда не является кратчайшей по времени (QOW 10/24/2007).
-    - t(G) <= t(D) + t(E) + t(F).
+    Диаметрик (Q&A 2009/2022, QOW 3/875):
+    - 7 чередующихся ног A–G без X; сложность ≤55 моноволн (свыше — пересчёт на ТФ ~×5);
+    - A не длиннейшая по времени из всех 7; D не кратчайшая по времени и по цене;
+    - TG ≤ t(D)+t(E)+t(F) и цена G ≤ ~161.8% E;
+    - время 2009 Q&A: соседние отношения в (61.8%, 161.8%), максимум одно исключение;
+    - время 2022 Q&A: разница времени соседних ног 0–15% (оба стандарта фиксируются раздельно);
+    - цена: соседние ноги обычно ретестируют >61.8% предыдущей; форма Bow-Tie/Diamond.
     """
     if len(legs) < 7:
         return []
@@ -743,30 +1133,42 @@ def _check_diametric_7(legs: List[Monowave]) -> List[PatternMatch]:
         return []
 
     times = [w.time_units for w in seg]
-    # Запрет: A не может быть длиннейшей из первых трёх, а D не может быть кратчайшей из 7 по времени
-    if times[0] > times[1] and times[0] > times[2]:
-        return []
-    if times[3] <= min(times) and times.count(min(times)) == 1:
-        return []
+    prices = [w.abs_log2 for w in seg]
+    if times[0] >= max(times[1:]) and times.count(times[0]) == 1:
+        return []  # A не длиннейшая по времени из всех 7
+    if times[3] <= min(times[:3] + times[4:]) and times.count(times[3]) == 1:
+        return []  # D не кратчайшая по времени
+    if prices[3] <= min(prices[:3] + prices[4:]) and prices.count(prices[3]) == 1:
+        return []  # D не кратчайшая по цене
     if times[6] > times[3] + times[4] + times[5]:
         return []
+    if prices[6] > 1.618 * prices[4] + 1e-9:
+        return []  # цена G ≤ ~161.8% E
 
-    sorted_t = sorted(times)
-    med_t = max(1.0, float(sorted_t[3]))
-    sym_count = sum(1 for t in times if 0.60 * med_t <= t <= 1.65 * med_t)
-    if sym_count < 5:
+    ratios_t = [min(times[i], times[i + 1]) / max(times[i], times[i + 1]) for i in range(6)]
+    bad_09 = sum(1 for r in ratios_t if r <= 0.618 + 1e-9)
+    pass_2009 = bad_09 <= 1
+    diffs_22 = [1.0 - r for r in ratios_t]
+    pass_2022 = all(d <= 0.15 + 1e-9 for d in diffs_22)
+    if not (pass_2009 or pass_2022):
         return []
 
-    # Геометрия Bow-Tie (сжатие к D, расширение к G) vs Diamond (расширение к D, сжатие к G)
-    first_half = (seg[0].abs_log2 + seg[1].abs_log2) / 2.0
-    mid_d = seg[3].abs_log2
-    second_half = (seg[5].abs_log2 + seg[6].abs_log2) / 2.0
-    if mid_d < first_half and mid_d < second_half:
-        shape = "Bow-Tie («Галстук-бабочка»: сжатие к D → расширение к G)"
-    elif mid_d > first_half and mid_d > second_half:
-        shape = "Diamond («Бриллиант/Ромб»: расширение к D → сжатие к G)"
+    price_retr = [prices[i + 1] / max(prices[i], 1e-9) for i in range(6)]
+    price_retr_count = sum(1 for r in price_retr if r > 0.618 - 1e-9)
+    # Price: соседние ноги обычно ретестируют >61.8% предыдущей; как в примере OptiNod допускается
+    # максимум одна короткая нога-исключение (f = 51.1% в разборе BTC 2024), иначе это не диаметрик.
+    if price_retr_count < 5:
+        return []
+
+    first_half = (prices[0] + prices[1]) / 2.0
+    mid_d = prices[3]
+    second_half = (prices[5] + prices[6]) / 2.0
+    if mid_d > first_half and mid_d > second_half:
+        shape = "Bow-Tie (расширение a–d → сжатие к g)"
+    elif mid_d < first_half and mid_d < second_half:
+        shape = "Diamond (сжатие a–d → расширение к g)"
     else:
-        shape = "Направленный трендовый Диаметрик (7 ног)"
+        shape = "частичная форма (7 ног; расширение/сжатие выражено не полностью)"
 
     d = seg[0].direction
     letters = ["A", "B", "C", "D", "E", "F", "G"]
@@ -774,6 +1176,15 @@ def _check_diametric_7(legs: List[Monowave]) -> List[PatternMatch]:
     line_df = TrendlineSpec("D-F", seg[3].end_unit, seg[3].end_price, seg[3].end_log2, seg[5].end_unit, seg[5].end_price, seg[5].end_log2)
     target = from_log2(seg[6].end_log2 - d * max(seg[4].abs_log2, seg[5].abs_log2))
 
+    notes = [
+        f"7 ног без X; сложность {total_comp} ≤ 55 моноволн; A не длиннейшая по времени, D не кратчайшая по времени и цене.",
+        f"Время (2009 Q&A, соседние в (61.8%,161.8%), ≤1 исключение): {'pass' if pass_2009 else 'fail'} (исключений {bad_09}); "
+        f"2022 Q&A (разница 0–15%): {'pass' if pass_2022 else 'fail'}; стандарты не заменяют друг друга.",
+        f"Цена: ретейсмент >61.8% у {price_retr_count} из 6 соседних пар (нужно ≥5: допускается одна короткая нога-исключение); G/E={prices[6] / max(prices[4], 1e-9) * 100:.1f}% ≤161.8%; "
+        f"t(G)={times[6]} ≤ t(D)+t(E)+t(F)={times[3] + times[4] + times[5]}.",
+        f"Форма: {shape}. Структура :3; не может быть волнами 1,3,5 трендового импульса или wave c плоскости/зигзага.",
+        "После G (шаг 1): ход больше и быстрее любой однонаправленной ноги внутри G; (шаг 2) если также больше и быстрее B, D и F — диаметрик завершил ногу старшего паттерна, иначе возможна X-волна.",
+    ]
     return [
         PatternMatch(
             name_ru="Диаметрик (7 волн A-B-C-D-E-F-G)",
@@ -781,26 +1192,23 @@ def _check_diametric_7(legs: List[Monowave]) -> List[PatternMatch]:
             subtype=shape,
             direction=d,
             expected_next_dir=-d,
-            score=84.0 + (3.0 if sym_count >= 6 else 0.0),
+            score=84.0 + (3.0 if (pass_2009 and pass_2022) else 0.0),
             labels=labels,
             invalidation_price=seg[6].end_price,
             projected_target=target,
             confirmation_line=line_df,
             is_final_leg=True,
-            notes_ru=[
-                f"Временная симметрия у {sym_count} из 7 волн (сложность {total_comp} ≤ 55 моноволн): {shape}.",
-                "После завершения волны G подтверждением служит движение быстрее и крупнее волн B, D и F.",
-            ],
+            notes_ru=notes,
         )
     ]
 
 
 def _check_symmetrical_9(legs: List[Monowave]) -> List[PatternMatch]:
     """
-    Эксклюзивный паттерн NEoWave: 9-волновой Симметрик (A-B-C-D-E-F-G-H-I).
-    Правила:
-    - Средняя нога wave-E никогда не бывает кратчайшей ни по цене, ни по времени.
-    - Высокое ценовое сходство однонаправленных волн (A,C,E,G,I друг с другом и B,D,F,H друг с другом).
+    Симметрик (Q&A, QOW 4029): 9 чередующихся ног A–I без X.
+    - Однонаправленные ноги (A,C,E,G,I и B,D,F,H) различаются по цене И времени на 0–10%;
+    - E не кратчайшая по цене и времени; цена I ≤ ~161.8% G; t(I) ≤ t(F)+t(G)+t(H);
+    - сложность ≤257 моноволн на дневном (свыше — пересчёт на ТФ ~×5; порог помечается, не отбрасывается).
     """
     if len(legs) < 9:
         return []
@@ -811,27 +1219,38 @@ def _check_symmetrical_9(legs: List[Monowave]) -> List[PatternMatch]:
 
     prices = [w.abs_log2 for w in seg]
     times = [w.time_units for w in seg]
-    if prices[4] <= min(prices) or times[4] <= min(times):
+    if prices[4] <= min(prices) and prices.count(prices[4]) == 1:
+        return []
+    if times[4] <= min(times) and times.count(times[4]) == 1:
+        return []
+    if prices[8] > 1.618 * prices[6] + 1e-9:
         return []
     if times[8] > times[5] + times[6] + times[7]:
         return []
 
-    odd_p = [seg[i].abs_log2 for i in (0, 2, 4, 6, 8)]
-    even_p = [seg[i].abs_log2 for i in (1, 3, 5, 7)]
-    med_odd = sorted(odd_p)[2]
-    med_even = (sorted(even_p)[1] + sorted(even_p)[2]) / 2.0
+    def _within_10(vals: Sequence[float]) -> bool:
+        lo, hi = min(vals), max(vals)
+        return lo > 0 and hi <= 1.10 * lo + 1e-9
 
-    odd_similar = sum(1 for p in odd_p if abs(p - med_odd) / max(med_odd, 1e-9) <= 0.20)
-    even_similar = sum(1 for p in even_p if abs(p - med_even) / max(med_even, 1e-9) <= 0.22)
-    if odd_similar < 4 or even_similar < 3:
+    odd_p = [prices[i] for i in (0, 2, 4, 6, 8)]
+    even_p = [prices[i] for i in (1, 3, 5, 7)]
+    odd_t = [times[i] for i in (0, 2, 4, 6, 8)]
+    even_t = [times[i] for i in (1, 3, 5, 7)]
+    if not (_within_10(odd_p) and _within_10(even_p) and _within_10(odd_t) and _within_10(even_t)):
         return []
 
+    total_comp = sum(w.complexity for w in seg)
+    comp_note = (
+        f"сложность {total_comp} моноволн ≤ 257 (дневной порог)"
+        if total_comp <= 257
+        else f"сложность {total_comp} > 257 моноволн: пересчитать на ТФ ~×5 (не жёсткий отказ)"
+    )
     d = seg[0].direction
     letters = ["A", "B", "C", "D", "E", "F", "G", "H", "I"]
     labels = [(w.end_unit, w.end_price, ch) for w, ch in zip(seg, letters)]
     line_fh = TrendlineSpec("F-H", seg[5].end_unit, seg[5].end_price, seg[5].end_log2, seg[7].end_unit, seg[7].end_price, seg[7].end_log2)
     net_tilt = "восходящий уклон" if seg[-1].end_price > seg[0].start_price else "нисходящий уклон"
-    target = from_log2(seg[8].end_log2 - d * med_odd * 1.5)
+    target = from_log2(seg[8].end_log2 - d * max(odd_p) * 1.5)
 
     return [
         PatternMatch(
@@ -847,11 +1266,122 @@ def _check_symmetrical_9(legs: List[Monowave]) -> List[PatternMatch]:
             confirmation_line=line_fh,
             is_final_leg=True,
             notes_ru=[
-                f"Однонаправленные ноги (A,C,E,G,I и B,D,F,H) демонстрируют высокое ценовое сходство ({net_tilt}).",
-                "Волна I — предел 9-волновой структуры; пробой линии F–H запускает выход из канала.",
+                f"9 ног без X; однонаправленные ноги различаются на 0–10% по цене и времени: A/C/E/G/I цена {min(odd_p):.4f}–{max(odd_p):.4f}, "
+                f"B/D/F/H цена {min(even_p):.4f}–{max(even_p):.4f} (лог-амплитуды).",
+                f"E не кратчайшая по цене и времени; цена I/G={prices[8] / max(prices[6], 1e-9) * 100:.1f}% ≤161.8%; "
+                f"t(I)={times[8]} ≤ t(F)+t(G)+t(H)={times[5] + times[6] + times[7]}; {comp_note}.",
+                f"Наклонный канал ({net_tilt}); фибоначчи в симметрике — информационно, не правило; пробой линии F–H запускает выход из канала.",
             ],
         )
     ]
+
+
+# ---------------------------------------------------------------------
+# Сложные коррекции W–X–Y и W–X–Y–X–Z (MEW + ревизия X-волн 2020 Q&A)
+# ---------------------------------------------------------------------
+
+def _x_wave_check(prior: Monowave, x: Monowave) -> Dict[str, Any]:
+    """X-волна относительно непосредственно предшествующей коррекции (2020 Q&A + книга)."""
+    t_units_prior = max(1, int(prior.time_units))
+    c_prior = max(1, int(prior.complexity or 1))
+    c_x = max(1, int(x.complexity or 1))
+    p_ratio = x.abs_log2 / max(prior.abs_log2, 1e-9)
+    limits_ok = (
+        x.time_units <= t_units_prior
+        and c_x <= c_prior
+        and p_ratio <= 1.618 + 1e-9
+    )
+    if p_ratio < 0.618 - 1e-9:
+        xtype = "small"
+    elif p_ratio > 1.0 + 1e-9:
+        xtype = "large"
+    else:
+        xtype = "none"  # 61.8%–100%: по книге комплексной коррекции нет
+    return {
+        "ok": bool(limits_ok and xtype != "none"),
+        "limits_ok": bool(limits_ok),
+        "type": xtype,
+        "timeRatio": x.time_units / float(t_units_prior),
+        "monowaveRatio": c_x / float(c_prior),
+        "priceRatio": p_ratio,
+    }
+
+
+def _check_combination(legs: List[Monowave]) -> List[PatternMatch]:
+    """
+    Сложные коррекции: W–X–Y (2 коррекции) и W–X–Y–X–Z (3 коррекции).
+    W, Y, Z — стандартные коррекции (:3), X — коррекция-связка; 2020 Q&A:
+    время X ≤ времени непосредственно предшествующей коррекции, число моноволн X ≤ её числа моноволн,
+    цена X ≤ 161.8% её диапазона. Малая X: ретейсмент <61.8% W; большая X: >100% W (2020; книга — ≥161.8%).
+    """
+    if len(legs) < 3:
+        return []
+    out: List[PatternMatch] = []
+    variants = (
+        (3, ("W", "X", "Y"), "W–X–Y (double)"),
+        (5, ("W", "X", "Y", "X", "Z"), "W–X–Y–X–Z (triple)"),
+    )
+    for n_legs, letters, name in variants:
+        if len(legs) < n_legs:
+            continue
+        seg = legs[-n_legs:]
+        if any(seg[i].direction == seg[i + 1].direction for i in range(n_legs - 1)):
+            continue
+        d = seg[0].direction
+        if any(seg[i].direction != (d if i % 2 == 0 else -d) for i in range(n_legs)):
+            continue
+        # W, Y, Z — стандартные коррекции (минимум 3 моноволны внутри компактированной ноги):
+        # одиночная моноволна не может быть коррекцией и не должна матчиться как W/X/Y.
+        if any(int(seg[i].complexity or 1) < 3 for i in range(0, n_legs, 2)):
+            continue
+        # W, Y, Z — коррекции одной степени: Rule of Similarity & Balance (>=1/3 по цене или времени).
+        # X — связка более низкой степени, поэтому с ней сравниваются только лимиты 2020 Q&A.
+        if not all(check_similarity_and_balance(seg[i], seg[i + 2]) for i in range(0, n_legs - 2, 2)):
+            continue
+        x_checks: List[Tuple[str, str, Dict[str, Any]]] = []
+        ok = True
+        for k in range(1, n_legs - 1, 2):
+            chk = _x_wave_check(seg[k - 1], seg[k])
+            x_checks.append((letters[k - 1], letters[k + 1], chk))
+            if not chk["ok"]:
+                ok = False
+        if not ok:
+            continue
+
+        c0, c1 = seg[-3], seg[-2]
+        line_0b = TrendlineSpec("0-B", c0.start_unit, c0.start_price, c0.start_log2, c1.end_unit, c1.end_price, c1.end_log2)
+        labels = [(w.end_unit, w.end_price, ch) for w, ch in zip(seg, letters)]
+        types = [chk["type"] for _, _, chk in x_checks]
+        xtype = "малая X (<61.8%)" if all(t == "small" for t in types) else "смешанные X" if len(set(types)) > 1 else "большая X (2020: >100% и ≤161.8%; книга: ≥161.8%)"
+        x_txt = "; ".join(
+            f"X({left}–{right}): цена {chk['priceRatio'] * 100:.1f}% {left}, время {chk['timeRatio'] * 100:.0f}%, моноволн {chk['monowaveRatio'] * 100:.0f}%"
+            for left, right, chk in x_checks
+        )
+        notes = [
+            f"{name}: 3 чередующиеся ноги для W–X–Y и 5 для W–X–Y–X–Z; X — коррекция-связка, W/Y/Z должны быть стандартными коррекциями (:3) — подструктура в свингах не проверяется.",
+            f"2020 Q&A лимиты X (время ≤, моноволн ≤, цена ≤161.8% непосредственно предшествующей коррекции): выполнены. {x_txt}.",
+            "Не любой ABC: X меньше 61.8% W (малая X) или больше 100% W (большая X, 2020); диапазон 61.8–100% — комплексной коррекции нет. "
+            "Книга: большая X ≥161.8% — расхождение с 2020 фиксируется.",
+            "W, Y (и Z) — стандартные коррекции одной степени (Similarity & Balance ≥1/3 по цене или времени); треугольник всегда последний и только contracting; подтверждение — через терминальную стандартную коррекцию (последние 3 ноги).",
+        ]
+        target = seg[-3].start_price  # полный ретейсмент терминальной коррекции (Y/Z)
+        out.append(
+            PatternMatch(
+                name_ru=f"Сложная коррекция {letters[0]}–{letters[1]}–{letters[2]}" + ("–X–Z" if n_legs == 5 else ""),
+                code="COMBINATION",
+                subtype=f"{name} · {xtype}",
+                direction=seg[-1].direction,
+                expected_next_dir=-seg[-1].direction,
+                score=77.0 + (2.0 if n_legs == 5 else 0.0),
+                labels=labels,
+                invalidation_price=seg[-1].end_price,
+                projected_target=target,
+                confirmation_line=line_0b,
+                is_final_leg=True,
+                notes_ru=notes,
+            )
+        )
+    return out
 
 
 # =====================================================================
@@ -886,6 +1416,7 @@ def _detect_type1_and_type2_confirmations(
             + _check_diametric_7(prev_swings)
             + _check_symmetrical_9(prev_swings)
             + _check_zigzag_or_flat_3(prev_swings)
+            + _check_combination(prev_swings)
         )
         prev_candidates.sort(key=lambda m: m.score, reverse=True)
         for cand in prev_candidates:
@@ -993,6 +1524,7 @@ def analyze_neowave(
     candidates.extend(_check_impulses_5(swings))
     candidates.extend(_check_triangles_5(swings))
     candidates.extend(_check_zigzag_or_flat_3(swings))
+    candidates.extend(_check_combination(swings))
     candidates.sort(key=lambda m: m.score, reverse=True)
 
     t1_dir, t1_note, t2_dir, t2_note = _detect_type1_and_type2_confirmations(swings, monos, chart, bars)

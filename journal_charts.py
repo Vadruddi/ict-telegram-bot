@@ -31,8 +31,14 @@ def normalize_signal_tf(value):
 
 
 def frames_for_signal(sig):
-    """Only charts of the signal timeframe and lower ones (no higher TFs)."""
+    """Journal chart timeframes for a signal card (original bot PNG adds the signal TF).
+
+    D1 signals show only the D1 original chart plus H4; other timeframes show
+    the signal timeframe and lower ones (no higher TFs).
+    """
     tf = normalize_signal_tf(getattr(sig, "entry_timeframe", ""))
+    if tf == "D1":
+        return ["H4"]
     limit = SIGNAL_TF_SECONDS.get(tf)
     if limit is None:
         return list(FRAMES)

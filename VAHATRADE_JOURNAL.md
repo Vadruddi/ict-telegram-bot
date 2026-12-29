@@ -63,9 +63,9 @@ documents, shares or deletes are touched.
 A signal card gets the original Telegram chart of the signal timeframe plus
 journal charts only for that timeframe and lower ones (higher TFs are never
 attached). Order: D1 → 288m → H4 → H1 → M15 → M5. Examples: an M5 signal has
-only the M5 chart; an H1 signal has H1, M15 and M5; a D1 signal has D1 plus
-288m, H4, H1, M15 and M5. The signal timeframe itself is not duplicated when
-the original bot PNG is already attached.
+only the M5 chart; an H1 signal has H1, M15 and M5; a D1 signal has only the
+D1 original chart plus H4 (no 288m/H1/M15/M5). The signal timeframe itself is
+not duplicated when the original bot PNG is already attached.
 
 ## Open / closed trade boards
 

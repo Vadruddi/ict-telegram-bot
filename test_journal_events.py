@@ -50,7 +50,7 @@ class TimeframeRoutingTests(unittest.TestCase):
         s.entry_timeframe = "D1 (закрытая свеча, подтверждение Нили)"
         cfg = ("token", "base", ROOT, "p_def", {"storage"}, {"D1": "p_d1", "M5": "p_m5"})
         api, calls = _api({"p_d1": "Статистика D1", "p_m5": "Статистика M5"})
-        f = ch.Frame("M15", 900, bars(20, 900), [], [], [], [], "demo")
+        f = ch.Frame("H4", 14400, bars(20, 14400), [], [], [], [], "demo")
         with patch.object(yj, "YonoteAPI", return_value=api), \
              patch.object(ch, "capture_frames", return_value=[f]), \
              patch.object(ch, "render_chart", return_value=b"png"), \
@@ -61,6 +61,10 @@ class TimeframeRoutingTests(unittest.TestCase):
         self.assertEqual(len(create), 1)
         self.assertEqual(create[0]["parentDocumentId"], "p_d1")
         self.assertNotEqual(create[0]["parentDocumentId"], "p_def")
+        appended = "\n".join(p["text"] for ep, p in calls if ep == "documents.update" and p.get("append"))
+        self.assertIn("### H4", appended)
+        self.assertIn("Только D1 (оригинальный график бота) и H4", create[0]["text"])
+        self.assertNotIn("Недостаточно исходных свечей", create[0]["text"])
 
     def test_m5_signal_goes_to_m5_section(self):
         s = sig()

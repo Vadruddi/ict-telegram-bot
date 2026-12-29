@@ -274,7 +274,11 @@ def signal_body(method,sig,analysis):
                   "", "## Логика сигнала"])
     lines.extend("- "+_markdown(r) for r in sig.reasons_ru)
     lines.extend("- "+_markdown(r) for r in getattr(sig,"wave_confirmations",[]))
-    lines.extend(["", "## Графики на момент сигнала", "Только таймфрейм сигнала и младшие ТФ; графики исполнения фьючерса не подменяют спот. M5: нет исходной волновой разметки."])
+    if normalize_tf(getattr(sig,"entry_timeframe",""))=="D1":
+        charts_note="Только D1 (оригинальный график бота) и H4; графики исполнения фьючерса не подменяют спот."
+    else:
+        charts_note="Только таймфрейм сигнала и младшие ТФ; графики исполнения фьючерса не подменяют спот. M5: нет исходной волновой разметки."
+    lines.extend(["", "## Графики на момент сигнала", charts_note])
     return "\n\n".join(lines[:6])+"\n"+"\n".join(lines[6:])
 
 def _append_links(api, docid, links):

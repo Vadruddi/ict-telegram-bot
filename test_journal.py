@@ -60,7 +60,7 @@ class ChartTests(unittest.TestCase):
             "H1 (закрытая свеча)": ["H1","M15","M5"],
             "H4 (закрытая свеча)": ["H4","H1","M15","M5"],
             "288m (закрытая свеча)": ["288m","H4","H1","M15","M5"],
-            "D1 (закрытая свеча)": ["288m","H4","H1","M15","M5"],
+            "D1 (закрытая свеча)": ["H4"],
         }
         for tf, expected in cases.items():
             s.entry_timeframe=tf
@@ -74,6 +74,13 @@ class ChartTests(unittest.TestCase):
         s.entry_timeframe="H1 (закрытая свеча)"
         frames=ch.capture_frames(N(data=data),s)
         self.assertEqual([f.name for f in frames],["H1","M15","M5"])
+    def test_capture_frames_d1_signal_has_only_h4(self):
+        data=N(asset='BTCUSDT',source_label='test',bars_d1=bars(30,86400),
+               bars_h4=bars(40,14400),bars_h1=bars(40,3600),bars_m15=bars(40,900),
+               bars_m5=bars(40,300),bars_288m=bars(40,17280),bars_m1=[])
+        s=sig(); s.entry_timeframe="D1 (закрытая свеча, подтверждение Нили)"
+        frames=ch.capture_frames(N(data=data),s)
+        self.assertEqual([f.name for f in frames],["H4"])
     def test_ict_coordinate_mapping_uses_original_builder(self):
         from wave_chart import build_wave_chart
         data=N(asset="BTCUSDT",source_label="fixture",bars_d1=bars(80,86400),

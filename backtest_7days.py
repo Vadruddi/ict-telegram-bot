@@ -174,9 +174,11 @@ def simulate_asset(
     smt_h1: List[Bar],
     smt_m15: List[Bar],
     daytime_only: bool,
+    days: int = 7,
+    stats: Optional[Dict[str, int]] = None,
 ) -> List[SimTrade]:
     tz3 = datetime.timezone(datetime.timedelta(hours=3))
-    start_7d = m15[-1].timestamp - 7 * 86400
+    window_start = m15[-1].timestamp - days * 86400
     m1_map: Dict[int, List[Bar]] = {}
     for b in m1:
         m1_map.setdefault((b.timestamp // 900) * 900, []).append(b)
@@ -192,7 +194,7 @@ def simulate_asset(
     m1_ptr = 0
     m5_ptr = 0
     for idx, bm15 in enumerate(m15):
-        if bm15.timestamp < start_7d:
+        if bm15.timestamp < window_start:
             continue
         if idx == len(m15) - 1:
             break
@@ -241,6 +243,14 @@ def simulate_asset(
             fetched_at=float(close_ts),
         )
         analysis = analyze_ict_full(snap)
+        if stats is not None:
+            stats["analyses"] = stats.get("analyses", 0) + 1
+            wp = analysis.wave_params_by_tf or {}
+            if any(v is not None for v in wp.values()):
+                stats["with_wave_params"] = stats.get("with_wave_params", 0) + 1
+            for tf, val in wp.items():
+                key = f"wave_params_{tf}"
+                stats[key] = stats.get(key, 0) + (1 if val is not None else 0)
         sig = analysis.signal
         if sig is not None:
             if daytime_only:

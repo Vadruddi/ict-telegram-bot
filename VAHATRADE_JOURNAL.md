@@ -20,6 +20,7 @@ additionally verifies the destination before any create.
 | YONOTE_ROOT_ID | UUID of the root page titled OpenWawes |
 | YONOTE_PARENT_ID | UUID of the fallback section under that root (Карточки сделок) |
 | YONOTE_TF_PARENTS | JSON map of signal timeframe to section under OpenWawes, e.g. {"D1":"...","H4":"...","H1":"...","288m":"...","M15":"...","M5":"..."}; each signal card and its screenshots are created in the section of the timeframe that produced the signal (Статистика D1, Статистика H1, ...). A missing known section is created under the root automatically. |
+| YONOTE_STATE_ID | UUID of the service page under OpenWawes ("Служебное состояние бота") that stores a snapshot of `active_trades`. On startup the bot restores open trades from it, so TP/SL events keep working after a Render restart/deploy even though the local SQLite DB is ephemeral. The snapshot is only written after a successful restore, so an empty local DB never overwrites it. |
 | YONOTE_UPLOAD_HOSTS | exact approved signed upload/download storage hostname(s), comma-separated (no URL or wildcard); use hosts verified by the existing local VahaTrade uploader |
 
 A disabled or incompletely configured integration does not make network calls

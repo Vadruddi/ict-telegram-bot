@@ -16,6 +16,42 @@ from typing import List, Optional, Tuple
 from journal_stops import journal_enabled, save_trade_event, start_stop_worker
 from config import DB_PATH
 from ict_engine import FullICTAnalysis, ICTTradeSignal, price_decimals
+import trade_state_store as _state_store
+
+_STATE_RESTORE_LOCK = threading.Lock()
+_STATE_RESTORED = False
+
+
+def _restore_trades_state_once() -> None:
+    """Поднять активные сделки из YouNote после рестарта (БД на Render эфемерна)."""
+    global _STATE_RESTORED
+    if _STATE_RESTORED:
+        return
+    with _STATE_RESTORE_LOCK:
+        if _STATE_RESTORED:
+            return
+        try:
+            init_db()
+            n = _state_store.restore_active_trades_state(DB_PATH)
+            _STATE_RESTORED = True
+            if n:
+                print(f"[VahaTrade] Active trades restored from YouNote: {n}", flush=True)
+        except Exception as exc:
+            print(f"[VahaTrade] Active trades restore pending ({type(exc).__name__})", flush=True)
+
+
+def _sync_trades_state() -> None:
+    """Сохранить снимок активных сделок в YouNote; ошибки не ломают торговлю.
+
+    Пишем только после успешного восстановления удалённого снимка, иначе
+    локальная (пустая после рестарта) БД перезатёрла бы сохранённые сделки.
+    """
+    if not _STATE_RESTORED:
+        return
+    try:
+        _state_store.save_active_trades_state(DB_PATH)
+    except Exception as exc:
+        print(f"[VahaTrade] Active trades state save pending ({type(exc).__name__})", flush=True)
 
 
 @dataclass
@@ -202,6 +238,7 @@ def _fmt_p(asset: str, p: float) -> str:
 
 
 def get_active_trades(asset: Optional[str] = None) -> List[ActiveTradeRecord]:
+    _restore_trades_state_once()
     init_db()
     with _DB_LOCK:
         conn = sqlite3.connect(DB_PATH)
@@ -246,6 +283,7 @@ def mark_setup_seen(setup_key: str, asset: str) -> None:
 
 
 def can_open_new_signal(sig: ICTTradeSignal, cooldown_sec: int = 2700) -> bool:
+    _restore_trades_state_once()
     init_db()
     with _DB_LOCK:
         conn = sqlite3.connect(DB_PATH)
@@ -265,6 +303,7 @@ def can_open_new_signal(sig: ICTTradeSignal, cooldown_sec: int = 2700) -> bool:
 
 
 def register_new_signal(sig: ICTTradeSignal) -> None:
+    _restore_trades_state_once()
     init_db()
     with _DB_LOCK:
         conn = sqlite3.connect(DB_PATH)
@@ -306,10 +345,12 @@ def register_new_signal(sig: ICTTradeSignal) -> None:
             conn.commit()
         finally:
             conn.close()
+    _sync_trades_state()
 
 
 def close_active_trade_manually(asset: str) -> bool:
     init_db()
+    closed = False
     with _DB_LOCK:
         conn = sqlite3.connect(DB_PATH)
         try:
@@ -320,9 +361,12 @@ def close_active_trade_manually(asset: str) -> bool:
                 conn.execute("UPDATE signal_history SET final_status = 'MANUAL_CLOSE', closed_ts = ? WHERE signal_id = ?", (time.time(), sid))
             conn.execute("DELETE FROM active_trades WHERE asset = ?", (asset,))
             conn.commit()
-            return True
+            closed = True
         finally:
             conn.close()
+    if closed:
+        _sync_trades_state()
+    return closed
 
 
 def _render_journal_event_png(analysis: FullICTAnalysis, tr: ActiveTradeRecord, stop_for_chart: float) -> Optional[bytes]:
@@ -368,6 +412,7 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
     start_stop_worker(DB_PATH)
     trades = get_active_trades(analysis.data.asset)
     if not trades:
+        _sync_trades_state()
         return []
 
     cur_p = analysis.data.last_price
@@ -525,6 +570,7 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
             conn.commit()
         finally:
             conn.close()
+    _sync_trades_state()
     return events
 
 

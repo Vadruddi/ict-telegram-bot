@@ -451,13 +451,24 @@ class ICTBotService:
             allow_new = is_within_active_hours(cfg)
             top = self._refresh_top_assets()
             scan_list = [it for it in top if it["asset"] not in ("BTCUSDT", "ETHUSDT")]
-            if not scan_list:
-                return
-            batch_size = max(1, min(15, int(cfg.get("top_scan_batch", 6))))
-            if self._top_cursor >= len(scan_list):
-                self._top_cursor = 0
-            batch = [scan_list[(self._top_cursor + i) % len(scan_list)] for i in range(min(batch_size, len(scan_list)))]
-            self._top_cursor = (self._top_cursor + len(batch)) % len(scan_list)
+            batch = []
+            if scan_list:
+                batch_size = max(1, min(15, int(cfg.get("top_scan_batch", 6))))
+                if self._top_cursor >= len(scan_list):
+                    self._top_cursor = 0
+                batch = [scan_list[(self._top_cursor + i) % len(scan_list)] for i in range(min(batch_size, len(scan_list)))]
+                self._top_cursor = (self._top_cursor + len(batch)) % len(scan_list)
+            # Активные сделки (в т.ч. восстановленные из YouNote после рестарта) проверяем каждый цикл,
+            # даже если монета не попала в текущую порцию топ-30 или выпала из неё.
+            batch_assets = {it["asset"] for it in batch}
+            try:
+                for tr in get_active_trades():
+                    a = (tr.asset or "").upper()
+                    if a and a not in ("BTCUSDT", "ETHUSDT") and a not in batch_assets:
+                        batch.append({"asset": a, "display_name": tr.display_name, "volume": 0.0})
+                        batch_assets.add(a)
+            except Exception as e:
+                self.log(f"[Топ-30] Не удалось получить активные сделки: {e}")
             for it in batch:
                 if self._stop_event.is_set():
                     break

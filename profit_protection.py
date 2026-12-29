@@ -15,7 +15,7 @@ from typing import List, Optional, Tuple
 
 from journal_stops import save_stop, start_stop_worker
 from config import DB_PATH
-from ict_engine import FullICTAnalysis, ICTTradeSignal
+from ict_engine import FullICTAnalysis, ICTTradeSignal, price_decimals
 
 
 @dataclass
@@ -172,7 +172,7 @@ def init_db() -> None:
 
 
 def _fmt_p(asset: str, p: float) -> str:
-    return f"{p:.2f}" if asset in ("XAUUSD", "ETHUSDT") else f"{p:.1f}"
+    return f"{p:.{price_decimals(asset, p)}f}"
 
 
 def get_active_trades(asset: Optional[str] = None) -> List[ActiveTradeRecord]:
@@ -704,7 +704,7 @@ def format_statistics_html(tz_offset_hours: int = 3) -> str:
     for asset, d, ep, cp, st, cts, clts, rr, n_badge in rows[:10]:
         dt_s = datetime.datetime.fromtimestamp(float(clts or cts), tz).strftime("%d.%m %H:%M")
         ic = "🟢" if float(rr) > 0 else "🔴"
-        sym = "XAU" if asset == "XAUUSD" else ("ETH" if asset == "ETHUSDT" else "BTC")
+        sym = asset[:-4] if asset.endswith("USDT") else asset
         cp_s = _fmt_p(asset, float(cp)) if cp is not None else "—"
         recent_lines.append(
             f"  {ic} <code>{dt_s}</code> {sym} {'L' if int(d) == 1 else 'S'} [{html.escape(str(n_badge))}] ({_fmt_p(asset, float(ep))}→{cp_s}) · <b>{float(rr):+.2f}R</b> <i>{st_map.get(st, st)}</i>"
@@ -718,7 +718,6 @@ def format_statistics_html(tz_offset_hours: int = 3) -> str:
         f"🎯 <b>Winrate:</b> <b>{wr:.1f}%</b>  |  💰 <b>Итог:</b> <b>{total_r:+.2f}R</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         "<b>По инструментам:</b>\n"
-        f"{_asset_line('XAUUSD', '🥇 Золото')}\n"
         f"{_asset_line('BTCUSDT', '₿ Биткоин')}\n"
         f"{_asset_line('ETHUSDT', '🔷 Эфир')}\n"
         "<b>По подтверждению Нили на входе:</b>\n"
@@ -746,7 +745,7 @@ def format_signal_message_html(sig: ICTTradeSignal, analysis: FullICTAnalysis) -
     pos_header = f"📦 <b>Сколько {act_ru} (стоп ${r_str}):</b>"
     if sig.futures_stop_loss is not None:
         diff_val = sig.futures_basis or 0.0
-        diff_s = f"{diff_val:+.2f}" if asset in ("ETHUSDT", "XAUUSD") else f"{diff_val:+.1f}"
+        diff_s = f"{diff_val:+.{price_decimals(asset, sig.entry_price)}f}"
         f_lbl = html.escape(sig.futures_source_label or "фьючерс")
         stop_line = (
             f"🛑 <b>Стоп-лосс ({f_lbl}):</b> <code>{_fmt_p(asset, sig.futures_stop_loss)}</code>  "
@@ -790,12 +789,12 @@ def format_full_digest_html(analysis: FullICTAnalysis) -> str:
     fut_line = ""
     if d.futures_price is not None and d.futures_price > 0:
         basis = d.futures_price - d.last_price
-        diff_s = f"{basis:+.2f}" if asset in ("ETHUSDT", "XAUUSD") else f"{basis:+.1f}"
+        diff_s = f"{basis:+.{price_decimals(asset, d.last_price)}f}"
         f_lbl = html.escape(d.futures_source_label or "фьючерс")
         fut_line = f"📈 <b>Цена ({f_lbl}):</b> <code>{_fmt_p(asset, d.futures_price)}</code>  <i>(разница со спотом: {diff_s})</i>\n"
 
     tf_lines: List[str] = []
-    for tf in ("D1", "288m", "H1", "M15"):
+    for tf in ("D1", "H4", "288m", "H1", "M15", "M5"):
         neo = getattr(analysis, "neo_" + tf.lower(), None)
         params = (getattr(analysis, "wave_params_by_tf", None) or {}).get(tf) or {}
         if neo is None:
@@ -805,12 +804,10 @@ def format_full_digest_html(analysis: FullICTAnalysis) -> str:
         conf = (params.get("neely") or {}).get("confirmation") or {}
         if pat is not None:
             conf_txt = f"{conf.get('status', 'na')}, стадия {int(conf.get('stage') or 0)}"
-            detail = str(conf.get("detail") or "")
             tf_lines.append(
                 f"  • <b>{tf}:</b> {html.escape(str(pat.name_ru))}"
                 + (f" [{html.escape(str(pat.subtype))}]" if getattr(pat, "subtype", "") else "")
                 + f" · подтверждение: {html.escape(conf_txt)}"
-                + (f" — {html.escape(detail)}" if detail else "")
             )
         else:
             tf_lines.append(f"  • <b>{tf}:</b> {html.escape(str(neo.phase_label_ru))}")
@@ -824,6 +821,5 @@ def format_full_digest_html(analysis: FullICTAnalysis) -> str:
         + "\n".join(tf_lines)
         + "\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"🎯 <b>План сейчас:</b>\n"
-        f"{html.escape(analysis.watch_hint_ru)}"
+        f"🎯 <b>План:</b> пунктир на графике — ожидаемый ход к цели и уровень «Вход» после пересечения триггера."
     )

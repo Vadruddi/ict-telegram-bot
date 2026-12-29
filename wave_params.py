@@ -2060,7 +2060,7 @@ def wave_params_for(analysis: Any, focus_tf: str = "M15") -> Optional[Dict[str, 
     if analysis is None:
         return None
     by_tf = getattr(analysis, "wave_params_by_tf", None) or {}
-    for tf in (focus_tf, "M15", "H1", "288m", "D1"):
+    for tf in (focus_tf, "M15", "H1", "H4", "288m", "M5", "D1"):
         if by_tf.get(tf):
             return by_tf[tf]
     return getattr(analysis, "wave_params", None)

@@ -73,6 +73,10 @@ class FullICTAnalysis:
     chart_m15: Optional[WaveChart] = None
     wave_params: Optional[Dict[str, Any]] = None
     wave_params_by_tf: Dict[str, Any] = field(default_factory=dict)
+    neo_h4: Optional[NEoWaveReport] = None
+    neo_m5: Optional[NEoWaveReport] = None
+    chart_h4: Optional[WaveChart] = None
+    chart_m5: Optional[WaveChart] = None
 
 
 def _closed_bars(bars: List[Bar], period_sec: int, now_ts: float) -> List[Bar]:
@@ -105,12 +109,28 @@ def is_gold_forex_weekend(now_utc: Optional[datetime.datetime] = None) -> bool:
     return (wd == 4 and hr >= 22) or wd == 5 or (wd == 6 and hr < 23)
 
 
+def price_decimals(asset: str, p: float) -> int:
+    """Знаков после запятой для цены: BTC/ETH/XAU — как раньше, другие монеты — по величине цены."""
+    if asset in ("XAUUSD", "ETHUSDT"):
+        return 2
+    if asset == "BTCUSDT":
+        return 1
+    v = abs(float(p or 0.0))
+    if v >= 100:
+        return 2
+    if v >= 1:
+        return 3
+    if v >= 0.01:
+        return 5
+    return 8
+
+
 def _round_p(asset: str, p: float) -> float:
-    return round(p, 2) if asset in ("XAUUSD", "ETHUSDT") else round(p, 1)
+    return round(p, price_decimals(asset, p))
 
 
 def _fmt_p(asset: str, p: float) -> str:
-    return f"{p:.2f}" if asset in ("XAUUSD", "ETHUSDT") else f"{p:.1f}"
+    return f"{p:.{price_decimals(asset, p)}f}"
 
 
 def _format_position_size(
@@ -129,17 +149,14 @@ def _format_position_size(
     # Круговая комиссия BingX (0.05% вход + 0.05% стоп = 0.10%), чтобы минус по стопу был ровно risk_usd.
     eff_dist = dist + entry * 0.0010
     action_ru = "КУПИТЬ" if direction == 1 else "ПРОДАТЬ"
-    if asset == "XAUUSD":
-        gold_qty = risk_usd / eff_dist
-        notional = gold_qty * entry
-        return risk_usd, f"{action_ru} {gold_qty:.4f} GOLD (~${notional:.0f} на BingX, с учётом ком.)"
     if asset == "ETHUSDT":
         eth_qty = risk_usd / eff_dist
         notional = eth_qty * entry
         return risk_usd, f"{action_ru} {eth_qty:.3f} ETH (~${notional:.0f} на BingX, с учётом ком.)"
-    btc_qty = risk_usd / eff_dist
-    notional = btc_qty * entry
-    return risk_usd, f"{action_ru} {btc_qty:.4f} BTC (~${notional:.0f} на BingX, с учётом ком.)"
+    ticker = asset[:-4] if asset.endswith("USDT") else asset
+    qty = risk_usd / eff_dist
+    notional = qty * entry
+    return risk_usd, f"{action_ru} {qty:.4f} {ticker} (~${notional:.0f} на BingX, с учётом ком.)"
 
 
 _SIGNAL_TF_ORDER = ("M15", "H1", "288m", "D1")
@@ -291,47 +308,55 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
     _ = btc_top_down_dir  # параметр оставлен для совместимости вызовов; межрыночные гейты удалены
     cfg = load_settings()
     asset = data.asset
-    tick = 0.05 if asset == "XAUUSD" else (0.1 if asset == "ETHUSDT" else 1.0)
+    if asset in ("XAUUSD", "BTCUSDT", "ETHUSDT"):
+        tick = 0.05 if asset == "XAUUSD" else (0.1 if asset == "ETHUSDT" else 1.0)
+    else:
+        tick = 10.0 ** -price_decimals(asset, data.last_price)
     now_ts = float(data.fetched_at or time.time())
 
     bars_d1 = _closed_bars(data.bars_d1, 86400, now_ts) or data.bars_d1
     bars_288m = _closed_bars(data.bars_288m, 17280, now_ts) or data.bars_288m
+    bars_h4 = _closed_bars(data.bars_h4, 14400, now_ts) or data.bars_h4
     bars_h1 = _closed_bars(data.bars_h1, 3600, now_ts) or data.bars_h1
     bars_m15 = _closed_bars(data.bars_m15, 900, now_ts) or data.bars_m15
+    bars_m5 = _closed_bars(data.bars_m5, 300, now_ts) or data.bars_m5
 
     closed_m15_ts = bars_m15[-1].timestamp if bars_m15 else 0
     cur_p = bars_m15[-1].close if bars_m15 else data.last_price
 
     chart_d1 = build_wave_chart(bars_d1, "D1", 86400, sub_bars=bars_h1, target_monowaves=34)
     chart_288m = build_wave_chart(bars_288m, "288m", 17280, sub_bars=bars_m15, target_monowaves=38)
+    chart_h4 = build_wave_chart(bars_h4, "H4", 14400, sub_bars=bars_h1, target_monowaves=44)
     chart_h1 = build_wave_chart(bars_h1, "H1", 3600, sub_bars=data.bars_m5, target_monowaves=44)
     chart_m15 = build_wave_chart(bars_m15, "M15", 900, sub_bars=data.bars_m1, target_monowaves=44)
+    chart_m5 = build_wave_chart(bars_m5, "M5", 300, sub_bars=data.bars_m1, target_monowaves=44)
 
     neo_d1 = analyze_neowave(chart_d1, tick_size=tick, bars=bars_d1)
     neo_288m = analyze_neowave(chart_288m, tick_size=tick, bars=bars_288m)
+    neo_h4 = analyze_neowave(chart_h4, tick_size=tick, bars=bars_h4)
     neo_h1 = analyze_neowave(chart_h1, tick_size=tick, bars=bars_h1)
     neo_m15 = analyze_neowave(chart_m15, tick_size=tick, bars=bars_m15)
+    neo_m5 = analyze_neowave(chart_m5, tick_size=tick, bars=bars_m5)
 
     wave_params_by_tf = {
         "D1": wave_parameters(neo_d1.primary_pattern, chart_d1, bars_d1),
         "288m": wave_parameters(neo_288m.primary_pattern, chart_288m, bars_288m),
+        "H4": wave_parameters(neo_h4.primary_pattern, chart_h4, bars_h4),
         "H1": wave_parameters(neo_h1.primary_pattern, chart_h1, bars_h1),
         "M15": wave_parameters(neo_m15.primary_pattern, chart_m15, bars_m15),
+        "M5": wave_parameters(neo_m5.primary_pattern, chart_m5, bars_m5),
     }
     focus_wave_params = next(
-        (wave_params_by_tf.get(tf) for tf in ("M15", "H1", "288m", "D1") if wave_params_by_tf.get(tf)),
+        (wave_params_by_tf.get(tf) for tf in ("M15", "H1", "H4", "288m", "M5", "D1") if wave_params_by_tf.get(tf)),
         None,
     )
 
-    neo_by_tf = {"D1": neo_d1, "288m": neo_288m, "H1": neo_h1, "M15": neo_m15}
+    neo_by_tf = {"D1": neo_d1, "288m": neo_288m, "H4": neo_h4, "H1": neo_h1, "M15": neo_m15, "M5": neo_m5}
     setup = _select_confirmed_setup(neo_by_tf, wave_params_by_tf)
 
     trade_signal: Optional[ICTTradeSignal] = None
     block_reason_ru = ""
-    gold_weekend_closed = (asset == "XAUUSD") and is_gold_forex_weekend()
-    if setup is not None and gold_weekend_closed:
-        block_reason_ru = "рынок золота закрыт на выходные"
-    elif setup is not None and bars_m15:
+    if setup is not None and bars_m15:
         tf, pattern, conf, status, stage, direction = setup
         atr = _compute_atr(bars_m15, 14) or (cur_p * 0.002)
         live_p = _round_p(asset, data.last_price)
@@ -348,7 +373,7 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
     else:
         tf_lines = "; ".join(
             _tf_wave_line(tf, neo_by_tf.get(tf), wave_params_by_tf.get(tf))
-            for tf in ("M15", "H1", "288m", "D1")
+            for tf in ("M5", "M15", "H1", "H4", "288m", "D1")
         )
         blk = f" ({block_reason_ru})" if block_reason_ru else ""
         watch_hint = f"Волны Нили: {tf_lines}{blk}. Ждём подтверждение паттерна по закрытым свечам (гл. 6/10)."
@@ -368,4 +393,8 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
         chart_m15=chart_m15,
         wave_params=focus_wave_params,
         wave_params_by_tf=wave_params_by_tf,
+        neo_h4=neo_h4,
+        neo_m5=neo_m5,
+        chart_h4=chart_h4,
+        chart_m5=chart_m5,
     )

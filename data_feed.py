@@ -271,6 +271,87 @@ def fetch_eth_with_btc_smt() -> ICTAssetData:
 
 
 # =====================================================================
+# ЛЮБАЯ МОНЕТА ПО ТИКЕРУ (BingX Spot, резерв — Binance Spot)
+# =====================================================================
+
+def normalize_coin_query(query: str) -> Tuple[str, str, str]:
+    """'sol', 'SOLUSDT', 'SOL-USDT', 'SOL/USDT' -> ('SOL', 'SOL-USDT', 'SOLUSDT')."""
+    raw = "".join(ch for ch in str(query or "").upper() if ch.isalnum())
+    if raw.endswith("USDT") and len(raw) > 4:
+        raw = raw[:-4]
+    if not (2 <= len(raw) <= 12) or not raw.isalnum():
+        raise ValueError("Введите тикер монеты (2–12 символов), например: SOL, DOGE, XRP")
+    return raw, f"{raw}-USDT", f"{raw}USDT"
+
+
+def fetch_crypto_asset(query: str) -> ICTAssetData:
+    """Синхронизированные котировки любой USDT-монеты по тикеру; SMT — BTC (для BTC — ETH)."""
+    base, bx_sym, bn_sym = normalize_coin_query(query)
+    try:
+        d1 = _fetch_bingx_spot(bx_sym, "1d", 160)
+        h4 = _fetch_bingx_spot(bx_sym, "4h", 200)
+        h1 = _fetch_bingx_spot(bx_sym, "1h", 500)
+        m15 = _fetch_bingx_spot(bx_sym, "15m", 500)
+        m5 = _fetch_bingx_spot(bx_sym, "5m", 500)
+        m1 = _fetch_bingx_spot(bx_sym, "1m", 500)
+        source = f"BingX Spot ({bx_sym})"
+    except Exception:
+        try:
+            d1 = _fetch_binance_spot(bn_sym, "1d", 160)
+            h4 = _fetch_binance_spot(bn_sym, "4h", 200)
+            h1 = _fetch_binance_spot(bn_sym, "1h", 500)
+            m15 = _fetch_binance_spot(bn_sym, "15m", 500)
+            m5 = _fetch_binance_spot(bn_sym, "5m", 500)
+            m1 = _fetch_binance_spot(bn_sym, "1m", 500)
+            source = f"Binance Spot ({bn_sym})"
+        except Exception as e:
+            raise RuntimeError(f"Монета {base} не найдена на BingX и Binance") from e
+
+    fut_price, fut_src = _fetch_crypto_futures_price(bx_sym, bn_sym)
+
+    comb288: Dict[int, Bar] = {b.timestamp: b for b in aggregate_bars(h1, 17280)}
+    for b in aggregate_bars(m15, 17280)[1:]:
+        comb288[b.timestamp] = b
+    b288 = [comb288[k] for k in sorted(comb288.keys())]
+
+    smt_base = "ETH" if base == "BTC" else "BTC"
+    try:
+        smt_h1 = _fetch_bingx_spot(f"{smt_base}-USDT", "1h", 200)
+        smt_m15 = _fetch_bingx_spot(f"{smt_base}-USDT", "15m", 240)
+    except Exception:
+        try:
+            smt_h1 = _fetch_binance_spot(f"{smt_base}USDT", "1h", 200)
+            smt_m15 = _fetch_binance_spot(f"{smt_base}USDT", "15m", 240)
+        except Exception:
+            smt_h1, smt_m15 = [], []
+
+    last_p = m1[-1].close if m1 else (m15[-1].close if m15 else h1[-1].close)
+    smt_last = smt_m15[-1].close if smt_m15 else (smt_h1[-1].close if smt_h1 else 0.0)
+    smt_name = "Биткоин (BTC-USDT)" if smt_base == "BTC" else "Эфир (ETH-USDT)"
+    return ICTAssetData(
+        asset=bn_sym,
+        display_name=f"{base} (USDT)",
+        source_label=source,
+        last_price=round(last_p, 8),
+        bars_d1=d1,
+        bars_288m=b288,
+        bars_h4=h4,
+        bars_h1=h1,
+        bars_m15=m15,
+        bars_m5=m5,
+        bars_m1=m1,
+        smt_asset=f"{smt_base}USDT",
+        smt_display_name=smt_name,
+        smt_last_price=round(smt_last, 8),
+        smt_bars_h1=smt_h1,
+        smt_bars_m15=smt_m15,
+        fetched_at=time.time(),
+        futures_price=round(fut_price, 8) if fut_price is not None else None,
+        futures_source_label=fut_src,
+    )
+
+
+# =====================================================================
 # METALS (GOLD XAUUSD + SILVER XAGUSD)
 # =====================================================================
 

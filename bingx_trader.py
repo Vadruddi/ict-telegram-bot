@@ -457,6 +457,8 @@ def split_take_profit_qtys(
 
 def prepare_order_plan(rec: PendingSignalRecord) -> OrderPlan:
     symbol = SYMBOL_MAP.get(rec.asset)
+    if not symbol and rec.asset.endswith("USDT") and len(rec.asset) > 8:
+        symbol = f"{rec.asset[:-4]}-USDT"
     if not symbol:
         return OrderPlan(ok=False, error_ru=f"Инструмент {rec.asset} не сопоставлен с парой BingX.")
 

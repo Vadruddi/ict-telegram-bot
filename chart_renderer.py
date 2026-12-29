@@ -21,8 +21,18 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from PIL import Image, ImageDraw, ImageFont
 
 from config import CHARTS_DIR
-from ict_engine import FullICTAnalysis, ICTTradeSignal
+from ict_engine import FullICTAnalysis, ICTTradeSignal, price_decimals
 from wave_chart import build_wave_chart
+
+# focus_tf -> (поле баров, период сек, поле sub_bars, поле графика, поле отчёта, целевое число моноволн)
+_TF_RENDER = {
+    "D1": ("bars_d1", 86400, "bars_h1", "chart_d1", "neo_d1", 34),
+    "H4": ("bars_h4", 14400, "bars_h1", "chart_h4", "neo_h4", 44),
+    "H1": ("bars_h1", 3600, "bars_m5", "chart_h1", "neo_h1", 44),
+    "M15": ("bars_m15", 900, "bars_m1", "chart_m15", "neo_m15", 44),
+    "M5": ("bars_m5", 300, "bars_m1", "chart_m5", "neo_m5", 44),
+    "288m": ("bars_288m", 17280, "bars_m15", "chart_288m", "neo_288m", 38),
+}
 
 C = {
     "bg": (10, 17, 27),
@@ -62,9 +72,7 @@ def _load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageF
 
 
 def _fmt_p(asset: str, p: float) -> str:
-    if asset in ("XAUUSD", "ETHUSDT"):
-        return f"{p:,.2f}".replace(",", " ")
-    return f"{p:,.1f}".replace(",", " ")
+    return f"{p:,.{price_decimals(asset, p)}f}".replace(",", " ")
 
 
 def _wrap_words(value: Any, max_chars: int) -> List[str]:
@@ -109,6 +117,64 @@ def _dashed_polyline(draw: ImageDraw.ImageDraw, pts: Sequence[Tuple[float, float
         _dashed(draw, a, b, color, width=width, dash=dash, gap=gap)
 
 
+def _unit_ts(chart: Any, points_map: Dict[int, int], unit: int) -> Optional[float]:
+    ts = points_map.get(unit)
+    if ts is not None:
+        return float(ts)
+    for sw in getattr(chart, "swings", None) or []:
+        if sw.start_unit == unit:
+            return float(sw.start_ts)
+        if sw.end_unit == unit:
+            return float(sw.end_ts)
+    return None
+
+
+def _line_price_at_ts(chart: Any, points_map: Dict[int, int], line: Any, at_ts: float) -> Optional[float]:
+    t1 = _unit_ts(chart, points_map, int(line.u1))
+    t2 = _unit_ts(chart, points_map, int(line.u2))
+    if t1 is None or t2 is None:
+        return None
+    if t2 == t1:
+        return float(line.p2)
+    return float(line.p1 + (line.p2 - line.p1) * (at_ts - t1) / (t2 - t1))
+
+
+def _pattern_outlook(
+    pat: Any,
+    chart: Any,
+    points_map: Dict[int, int],
+    period_sec: float,
+    bars: List[Any],
+    pattern_start_price: Optional[float],
+    cur_price: float,
+) -> Optional[Dict[str, Any]]:
+    """Ожидаемый ход паттерна: цель и цена-триггер входа (пробой линии подтверждения / старт терминала)."""
+    direction = int(getattr(pat, "expected_next_dir", 0) or 0)
+    target = getattr(pat, "projected_target", None)
+    if direction not in (1, -1) or target is None:
+        return None
+    target = float(target)
+    if not math.isfinite(target) or target <= 0:
+        return None
+    trigger: Optional[float] = None
+    kind = str(getattr(pat, "code", "") or "").upper()
+    if kind == "TERMINAL" and pattern_start_price:
+        trigger = float(pattern_start_price)
+    else:
+        line = getattr(pat, "confirmation_line", None)
+        if line is not None and bars:
+            trigger = _line_price_at_ts(chart, points_map, line, float(bars[-1].timestamp) + float(period_sec))
+    if trigger is None or not math.isfinite(trigger) or trigger <= 0:
+        return None
+    return {
+        "dir": direction,
+        "target": target,
+        "trigger": trigger,
+        "lineName": str(getattr(getattr(pat, "confirmation_line", None), "name", "") or ""),
+        "crossed": (direction > 0 and cur_price > trigger) or (direction < 0 and cur_price < trigger),
+    }
+
+
 def _status_of(sig: Optional[ICTTradeSignal], conf: Dict[str, Any], pat: Any) -> Tuple[str, Tuple[int, int, int]]:
     if sig is not None:
         return ("СИГНАЛ " + ("ЛОНГ" if sig.direction > 0 else "ШОРТ"), C["up"])
@@ -130,20 +196,21 @@ def render_wave_chart(
     override_signal: Optional[ICTTradeSignal] = None,
 ) -> Path:
     """Карточка разметки Нили: свечи + волны + подтверждение + уровни + контекст ТФ."""
-    if focus_tf == "H1":
-        bars_src = list(analysis.data.bars_h1 or [])
-        chart = analysis.chart_h1 or build_wave_chart(bars_src, "H1", 3600, sub_bars=analysis.data.bars_m5, target_monowaves=44)
-        neo = analysis.neo_h1
-    else:
-        bars_src = list(analysis.data.bars_m15 or [])
-        chart = analysis.chart_m15 or build_wave_chart(bars_src, "M15", 900, sub_bars=analysis.data.bars_m1, target_monowaves=44)
-        neo = analysis.neo_m15
+    focus = focus_tf if focus_tf in _TF_RENDER else "M15"
+    bars_attr, period, sub_attr, chart_attr, neo_attr, target = _TF_RENDER[focus]
+    bars_src = list(getattr(analysis.data, bars_attr, None) or [])
+    sub_bars = getattr(analysis.data, sub_attr, None)
+    chart = getattr(analysis, chart_attr, None) or build_wave_chart(bars_src, focus, period, sub_bars=sub_bars, target_monowaves=target)
+    neo = getattr(analysis, neo_attr, None)
+    if neo is None:
+        from neowave_engine import analyze_neowave
+        neo = analyze_neowave(chart, bars=bars_src)
 
-    sig = override_signal or analysis.signal
-    if sig is not None and sig.asset != analysis.data.asset:
-        sig = None
     asset = analysis.data.asset
     tf = chart.timeframe
+    sig = override_signal or analysis.signal
+    if sig is not None and (sig.asset != asset or not str(sig.entry_timeframe).startswith(f"{tf} ")):
+        sig = None
     period_sec = max(1, int(chart.period_sec or 900))
     cur_price = float(analysis.data.last_price)
     bars = [b for b in bars_src if b.close > 0 and b.high > 0 and b.low > 0][-100:]
@@ -154,9 +221,21 @@ def render_wave_chart(
     if not conf and pat is not None:
         conf = {"status": "na", "stage": 0}
 
+    points_map = {pt.time_unit: pt.timestamp for pt in chart.points}
+    pattern_start_price: Optional[float] = None
+    if pat is not None and pat.labels:
+        first_unit = pat.labels[0][0]
+        prev_swing = next((s for s in reversed(chart.swings) if s.end_unit == first_unit), None)
+        if prev_swing is not None:
+            pattern_start_price = float(prev_swing.start_price)
+    # План без подтверждённого сигнала: пунктир «куда ждём цену» + цена входа после пересечения триггера.
+    outlook = None if sig is not None or pat is None else _pattern_outlook(
+        pat, chart, points_map, period_sec, bars, pattern_start_price, cur_price
+    )
+
     W = 1600
     L, T, R, B = 28, 116, 1395, 722
-    has_forecast = sig is not None
+    has_forecast = sig is not None or outlook is not None
     history_end = 1145 if has_forecast else R
 
     bar_prices: List[float] = []
@@ -172,6 +251,8 @@ def render_wave_chart(
                 levels_for_bounds.append(float(value))
     if sig is not None:
         levels_for_bounds.extend([sig.entry_price, sig.stop_loss, sig.tp1, sig.tp2, sig.tp3])
+    if outlook is not None:
+        levels_for_bounds.append(outlook["trigger"])
     all_prices = [p for p in bar_prices + levels_for_bounds if p and math.isfinite(p) and p > 0]
     if not all_prices:
         all_prices = [cur_price if cur_price > 0 else 100.0]
@@ -248,6 +329,8 @@ def render_wave_chart(
             target = getattr(pat, "projected_target", None)
             if target is not None and target > 0:
                 add_mark(float(target), "Цель", C["up"], L)
+            if outlook is not None:
+                add_mark(outlook["trigger"], "Вход", C["up"] if outlook["dir"] > 0 else C["down"], L)
     add_mark(cur_price, "Цена", C["text"], L)
 
     # ---- Предварительная оценка высоты по текстовым блокам ----
@@ -406,7 +489,7 @@ def render_wave_chart(
             _dashed_polyline(draw, sw_pts, _mix(C["wave"], C["chart"], 0.55), width=2, dash=4, gap=5)
 
     # Observational horizontal levels (no plan) — amber dashed from L to R
-    if not has_forecast and pat is not None:
+    if sig is None and pat is not None:
         for mk in price_marks:
             if mk["caption"] in ("Отмена", "Цель"):
                 _dashed(draw, (L, y_of(mk["p"])), (R, y_of(mk["p"])), _mix(mk["color"], C["chart"], 0.8), width=2, dash=5, gap=6)
@@ -444,6 +527,50 @@ def render_wave_chart(
         for mk in price_marks:
             if mk["caption"] in ("Вход", "Стоп", "TP1", "TP2", "TP3"):
                 _dashed(draw, (L, y_of(mk["p"])), (end_x, y_of(mk["p"])), _mix(mk["color"], C["forecast"], 0.55), width=2, dash=5, gap=6)
+
+    # Pattern outlook without signal: dashed expected path + entry trigger price
+    if outlook is not None:
+        last_x = x_at(n - 1) if n else history_end
+        last_y = y_of(cur_price)
+        _dashed(draw, (last_x, T), (last_x, B), _mix(C["muted"], C["chart"], 0.55), width=2, dash=5, gap=7)
+        draw.text((last_x + 16, T + 29), "Ожидаемый ход", font=font(19, True), fill=C["muted"], anchor="ls")
+        future_span = R - last_x - 22
+        color = C["up"] if outlook["dir"] > 0 else C["down"]
+        trig_y = y_of(outlook["trigger"])
+        target_y = y_of(outlook["target"])
+        end_x = last_x + future_span * 0.78
+        _dashed(draw, (last_x, trig_y), (end_x, trig_y), _mix(color, C["forecast"], 0.6), width=2, dash=5, gap=6)
+        if outlook["crossed"]:
+            path_pts = [(last_x, last_y), (end_x, target_y)]
+            trig_x = last_x
+            trigger_txt = f"Вход по {_fmt_p(asset, outlook['trigger'])} (уже пересечён)"
+        else:
+            trig_x = last_x + future_span * 0.34
+            path_pts = [(last_x, last_y), (trig_x, trig_y), (end_x, target_y)]
+            trigger_txt = f"Вход после {_fmt_p(asset, outlook['trigger'])}"
+        draw.ellipse([trig_x - 12, trig_y - 12, trig_x + 12, trig_y + 12], fill=C["chart"], outline=color, width=2)
+        draw.text((trig_x, trig_y + 1), "В", font=font(15, True), fill=color, anchor="mm")
+        above = trig_y - T > 40
+        draw.text(
+            (last_x + 14, trig_y - 12 if above else trig_y + 12),
+            trigger_txt,
+            font=font(17, True), fill=color, anchor="ls" if above else "lt",
+            stroke_width=2, stroke_fill=C["forecast"],
+        )
+        _dashed_polyline(draw, path_pts, color, width=3, dash=9, gap=7)
+        p_prev, p_end = path_pts[-2], path_pts[-1]
+        ang = math.atan2(p_end[1] - p_prev[1], p_end[0] - p_prev[0])
+        for da in (-0.45, 0.45):
+            ax = p_end[0] - 16 * math.cos(ang + da)
+            ay = p_end[1] - 16 * math.sin(ang + da)
+            draw.line([p_end, (ax, ay)], fill=color, width=3)
+        above_t = target_y - T > 40
+        draw.text(
+            (end_x, target_y - 12 if above_t else target_y + 12),
+            f"Цель {_fmt_p(asset, outlook['target'])}",
+            font=font(17, True), fill=color, anchor="ms",
+            stroke_width=2, stroke_fill=C["forecast"],
+        )
 
     # Current price horizontal line + dot on last candle
     _dashed(draw, (L, y_of(cur_price)), (R, y_of(cur_price)), _mix(C["text"], C["chart"], 0.35), width=1, dash=4, gap=5)
@@ -516,18 +643,18 @@ def render_wave_chart(
         draw.text((48, row + 67), lv, font=font(22, True), fill=C["text"], anchor="ls")
         row += h_card + 14
 
-    # Timeframe context cards D1 / 288m / H1 / M15
+    # Timeframe context cards D1 / H4 / H1 / M15 / M5
     draw.text((28, row), "Контекст таймфреймов · Нили / NEoWave", font=font(23, True), fill=C["text"], anchor="ls")
     row += 16
-    tf_items = (
-        ("D1", analysis.neo_d1),
-        ("288m", analysis.neo_288m),
-        ("H1", analysis.neo_h1),
-        ("M15", analysis.neo_m15),
+    tf_items = tuple(
+        (tf_name, getattr(analysis, "neo_" + tf_name.lower(), None))
+        for tf_name in ("D1", "H4", "H1", "M15", "M5")
     )
     card_gap = 10.0
-    card_w = (1544 - card_gap * 3) / 4.0
+    card_w = (1544 - card_gap * 4) / 5.0
     for i, (tf_name, rep) in enumerate(tf_items):
+        if rep is None:
+            continue
         x = 28 + i * (card_w + card_gap)
         y0 = row
         draw.rounded_rectangle([x, y0, x + card_w, y0 + 104], radius=10, fill=C["panel"])

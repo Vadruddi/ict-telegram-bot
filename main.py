@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Точка входа волнового Telegram-бота Нили (Золото, Биткоин, Эфир).
+Точка входа волнового Telegram-бота Нили (Биткоин, Эфир и другие монеты).
 Поддерживает:
 - `--headless` — 24/7 облачный режим с /health для Render.com + UptimeRobot.
 - `--self-test` — живой тест волнового анализа и PNG-графиков.
@@ -76,22 +76,23 @@ def _start_health_server(svc: ICTBotService, port: int) -> Optional[http.server.
                 self.send_response(404)
                 self.end_headers()
                 return
-            xau = svc.latest_analysis.get("XAUUSD")
             btc = svc.latest_analysis.get("BTCUSDT")
             eth = svc.latest_analysis.get("ETHUSDT")
+            extra = sorted(k for k in svc.latest_analysis.keys() if k not in ("BTCUSDT", "ETHUSDT"))
             body = json.dumps(
                 {
                     "status": "ok",
                     "engine": "Neely NEoWave + MEW ch.6/10 confirmations",
+                    "ui": "BTC/ETH/other coins + D1/H4/H1/M15/M5 + chart outlook",
                     "bot_running": svc.is_running,
                     "bot_username": svc.bot_username,
                     "uptime_sec": int(time.time() - started),
                     "active_trades": len(get_active_trades()),
                     "bingx_configured": bingx_is_configured(),
                     "bingx_mode": "VST_DEMO" if bingx_is_test_mode() else "USDT_LIVE",
-                    "xauusd_price": xau.data.last_price if xau else None,
                     "btcusdt_price": btc.data.last_price if btc else None,
                     "ethusdt_price": eth.data.last_price if eth else None,
+                    "other_assets": extra,
                 },
                 ensure_ascii=False,
             ).encode("utf-8")
@@ -149,14 +150,16 @@ def run_headless() -> None:
 def run_self_test() -> None:
     print("=== САМОПРОВЕРКА ВОЛНОВОГО БОТА НИЛИ (NEoWave) ===", flush=True)
     svc = ICTBotService()
-    for asset in ("XAUUSD", "BTCUSDT", "ETHUSDT"):
+    for asset in ("BTCUSDT", "ETHUSDT"):
         a = svc.run_single_asset_analysis(asset)
-        p_h1 = render_wave_chart(a, focus_tf="H1")
-        p_m15 = render_wave_chart(a, focus_tf="M15")
+        sizes = []
+        for tf in ("D1", "H4", "H1", "M15", "M5"):
+            p = render_wave_chart(a, focus_tf=tf)
+            sizes.append(f"{tf}:{p.stat().st_size}б")
         print(f"\n[{asset}] {a.data.display_name} = {a.data.last_price}")
         print(f"  План: {a.watch_hint_ru}")
         print(f"  Сигнал сейчас: {a.signal.model_name_ru if a.signal else 'нет'}")
-        print(f"  PNG карточки разметки: {p_h1.name} ({p_h1.stat().st_size} б), {p_m15.name} ({p_m15.stat().st_size} б)")
+        print("  PNG карточки разметки: " + ", ".join(sizes))
         _ = format_full_digest_html(a)
     print("\n=== ВСЕ МОДУЛИ ВОЛНОВОГО БОТА ПРОШЛИ ПРОВЕРКУ БЕЗ ОШИБОК ===", flush=True)
 

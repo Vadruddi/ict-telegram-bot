@@ -141,6 +141,15 @@ def init_db() -> None:
             )
             conn.execute(
                 """
+                CREATE TABLE IF NOT EXISTS signal_dedupe (
+                    setup_key TEXT PRIMARY KEY,
+                    asset TEXT NOT NULL,
+                    created_ts REAL NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS bingx_managed_trades (
                     signal_id TEXT PRIMARY KEY,
                     asset TEXT NOT NULL,
@@ -185,6 +194,36 @@ def get_active_trades(asset: Optional[str] = None) -> List[ActiveTradeRecord]:
             else:
                 rows = conn.execute("SELECT * FROM active_trades ORDER BY created_ts DESC").fetchall()
             return [ActiveTradeRecord(*r) for r in rows]
+        finally:
+            conn.close()
+
+
+def is_setup_seen(setup_key: str) -> bool:
+    if not setup_key:
+        return False
+    init_db()
+    with _DB_LOCK:
+        conn = sqlite3.connect(DB_PATH)
+        try:
+            return conn.execute(
+                "SELECT 1 FROM signal_dedupe WHERE setup_key = ? LIMIT 1", (setup_key,)
+            ).fetchone() is not None
+        finally:
+            conn.close()
+
+
+def mark_setup_seen(setup_key: str, asset: str) -> None:
+    if not setup_key:
+        return
+    init_db()
+    with _DB_LOCK:
+        conn = sqlite3.connect(DB_PATH)
+        try:
+            conn.execute(
+                "INSERT OR REPLACE INTO signal_dedupe (setup_key, asset, created_ts) VALUES (?, ?, ?)",
+                (setup_key, asset, time.time()),
+            )
+            conn.commit()
         finally:
             conn.close()
 

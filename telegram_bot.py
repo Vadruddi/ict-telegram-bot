@@ -48,7 +48,9 @@ from profit_protection import (
     get_pending_bingx_signal,
     get_price_alerts,
     init_db,
+    is_setup_seen,
     mark_bingx_signal_executed,
+    mark_setup_seen,
     register_new_signal,
     save_bingx_managed_trade,
     save_pending_bingx_signal,
@@ -130,6 +132,7 @@ class ICTBotService:
         self.bot_username: str = ""
         self.latest_analysis: Dict[str, FullICTAnalysis] = {}
         self._last_signal_m15_ts: Dict[str, int] = {}
+        self._seeded_assets: set[str] = set()
         self._pending_alert_asset: Dict[int, str] = {}
         self._pending_crypto_risk: set[int] = set()
         self._pending_coin: set[int] = set()
@@ -357,6 +360,7 @@ class ICTBotService:
         # 3. Новые сигналы (для BTC/ETH — строго один раз на свежей закрытой свече M15,
         #    чтобы при перезапуске сервера не прилетел запоздалый сигнал)
         sig = analysis.signal
+        setup_key = (getattr(sig, "setup_key", "") or sig.signal_id) if sig is not None else ""
         bar_ts = getattr(analysis, "closed_m15_ts", 0)
         already_processed_bar = False
         if strict_fresh_bar:
@@ -365,9 +369,22 @@ class ICTBotService:
             if bar_ts and bar_age_sec > 210.0 and not already_processed_bar:
                 self._last_signal_m15_ts[asset] = bar_ts
                 already_processed_bar = True
-        if sig is not None and not already_processed_bar and can_open_new_signal(sig):
+
+        # Первый проход после старта/деплоя: уже существующий сигнал не рассылаем повторно,
+        # а только запоминаем, чтобы не было дубля после перезапуска (БД на Render эфемерна).
+        if asset not in self._seeded_assets:
+            self._seeded_assets.add(asset)
+            if sig is not None and setup_key:
+                mark_setup_seen(setup_key, asset)
+                sig_tf = sig.entry_timeframe.split()[0] if sig.entry_timeframe else "M5"
+                self.log(f"[Старт] {asset}: текущий сигнал {sig_tf} уже учтён, повторно не отправляем")
+            return
+
+        already_seen = bool(sig is not None and is_setup_seen(setup_key))
+        if sig is not None and not already_processed_bar and not already_seen and can_open_new_signal(sig):
             if bar_ts:
                 self._last_signal_m15_ts[asset] = bar_ts
+            mark_setup_seen(setup_key, asset)
             if allow_new:
                 register_new_signal(sig)
                 sig_tf = sig.entry_timeframe.split()[0] if sig.entry_timeframe else "M5"
@@ -753,9 +770,11 @@ class ICTBotService:
                     any_analysis = True
                     if a.signal:
                         found = True
-                        journal_new = can_open_new_signal(a.signal)
+                        _skey = getattr(a.signal, "setup_key", "") or a.signal.signal_id
+                        journal_new = can_open_new_signal(a.signal) and not is_setup_seen(_skey)
                         if journal_new:
                             register_new_signal(a.signal)
+                            mark_setup_seen(_skey, a.signal.asset)
                         sig_tf = a.signal.entry_timeframe.split()[0] if a.signal.entry_timeframe else "H1"
                         cp_wave = render_wave_chart(a, focus_tf=sig_tf, override_signal=a.signal)
                         if journal_new:

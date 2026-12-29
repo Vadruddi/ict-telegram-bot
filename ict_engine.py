@@ -55,6 +55,7 @@ class ICTTradeSignal:
     futures_source_label: str = ""
     tp_mode: int = 3
     stop_basis_ru: str = ""
+    setup_key: str = ""
 
 
 @dataclass
@@ -261,6 +262,13 @@ def _build_neely_signal(
         f"Стадия подтверждения: {stage} ({'завершено' if status == 'pass' else 'в процессе, ждём вторую стадию'})",
     ]
     sig_id = f"NEELY_{asset}_{'L' if direction == 1 else 'S'}_{int(time.time())}"
+    labels_key = ",".join(str(x) for x in (getattr(pattern, "labels", None) or []))
+    raw_setup = "|".join([
+        asset, tf, str(direction), str(getattr(pattern, "code", "")), name_ru, subtype,
+        labels_key, f"{inval:.10g}", rule_id, status, str(stage), str(conf.get("stage2Price", "")),
+    ])
+    import hashlib
+    setup_key = hashlib.sha1(raw_setup.encode("utf-8")).hexdigest()[:20]
     return ICTTradeSignal(
         signal_id=sig_id,
         asset=asset,
@@ -288,6 +296,7 @@ def _build_neely_signal(
         futures_source_label=fut_src,
         tp_mode=3,
         stop_basis_ru=f"за экстремумом паттерна ({tf}) + буфер {buffer:.2f}",
+        setup_key=setup_key,
     )
 
 

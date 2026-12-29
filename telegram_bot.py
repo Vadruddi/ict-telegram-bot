@@ -33,6 +33,7 @@ from chart_renderer import render_ict_chart, render_wave_chart
 from config import load_settings, register_chat_id, save_settings, update_setting
 from data_feed import fetch_btc_with_eth_smt, fetch_eth_with_btc_smt, fetch_gold_with_silver_smt
 from ict_engine import FullICTAnalysis, ICTTradeSignal, analyze_ict_full, is_gold_forex_weekend
+from wave_params import format_wave_params_html, wave_params_for
 from profit_protection import (
     add_price_alert,
     can_open_new_signal,
@@ -199,6 +200,18 @@ class ICTBotService:
         for cid in load_settings().get("chat_ids", []):
             self.send_photo(int(cid), photo_path, caption_html=text_html, reply_markup=rm)
 
+    def send_wave_params(self, chat_id: int, analysis: FullICTAnalysis, focus_tf: str = "M15") -> None:
+        text = format_wave_params_html(wave_params_for(analysis, focus_tf))
+        if text:
+            self.send_text(chat_id, text, reply_markup=MAIN_REPLY_KEYBOARD)
+
+    def broadcast_wave_params(self, analysis: FullICTAnalysis, focus_tf: str = "M15") -> None:
+        text = format_wave_params_html(wave_params_for(analysis, focus_tf))
+        if not text:
+            return
+        for cid in load_settings().get("chat_ids", []):
+            self.send_text(int(cid), text, reply_markup=MAIN_REPLY_KEYBOARD)
+
     def _build_bingx_entry_keyboard(self, sig: ICTTradeSignal, analysis: FullICTAnalysis) -> Dict[str, Any]:
         save_pending_bingx_signal(sig, analysis.data.futures_price)
         r_val = max(1.0, float(load_settings().get("crypto_risk_usd", sig.risk_usd or 30.0)))
@@ -323,6 +336,7 @@ class ICTBotService:
                         if has_subs:
                             wave_cap = f"🌊 <b>Волновой график (M15) — {html.escape(sig.display_name)}</b>"
                             self.broadcast_photo_and_text(cp_wave, wave_cap, reply_markup=MAIN_REPLY_KEYBOARD)
+                            self.broadcast_wave_params(analysis, "M15")
                             entry_kb = self._build_bingx_entry_keyboard(sig, analysis)
                             self.broadcast_photo_and_text(cp_ict, msg_html, reply_markup=entry_kb)
                     else:
@@ -657,6 +671,7 @@ class ICTBotService:
                 cp_ict = render_ict_chart(a, focus_tf=tf)
                 self.send_photo(chat_id, cp_wave, caption_html=f"🌊 <b>Волновой график ({tf}) — {html.escape(a.data.display_name)}</b>", reply_markup=MAIN_REPLY_KEYBOARD)
                 self.send_photo(chat_id, cp_ict, caption_html=format_full_digest_html(a), reply_markup=MAIN_REPLY_KEYBOARD)
+                self.send_wave_params(chat_id, a, tf)
                 if a.signal:
                     entry_kb = self._build_bingx_entry_keyboard(a.signal, a)
                     self.send_text(chat_id, format_signal_message_html(a.signal, a), reply_markup=entry_kb)
@@ -673,6 +688,7 @@ class ICTBotService:
                 cp_ict = render_ict_chart(a, focus_tf=tf)
                 self.send_photo(chat_id, cp_wave, caption_html=f"🌊 <b>Волновой график ({tf}) — {html.escape(a.data.display_name)}</b>", reply_markup=MAIN_REPLY_KEYBOARD)
                 self.send_photo(chat_id, cp_ict, caption_html=format_full_digest_html(a), reply_markup=MAIN_REPLY_KEYBOARD)
+                self.send_wave_params(chat_id, a, tf)
                 if a.signal:
                     entry_kb = self._build_bingx_entry_keyboard(a.signal, a)
                     self.send_text(chat_id, format_signal_message_html(a.signal, a), reply_markup=entry_kb)
@@ -689,6 +705,7 @@ class ICTBotService:
                 cp_ict = render_ict_chart(a, focus_tf=tf)
                 self.send_photo(chat_id, cp_wave, caption_html=f"🌊 <b>Волновой график ({tf}) — {html.escape(a.data.display_name)}</b>", reply_markup=MAIN_REPLY_KEYBOARD)
                 self.send_photo(chat_id, cp_ict, caption_html=format_full_digest_html(a), reply_markup=MAIN_REPLY_KEYBOARD)
+                self.send_wave_params(chat_id, a, tf)
                 if a.signal:
                     entry_kb = self._build_bingx_entry_keyboard(a.signal, a)
                     self.send_text(chat_id, format_signal_message_html(a.signal, a), reply_markup=entry_kb)
@@ -719,6 +736,7 @@ class ICTBotService:
                         if journal_new:
                             enqueue_signal("ICT", a.signal, a, cp_ict)
                         self.send_photo(chat_id, cp_wave, caption_html=f"🌊 <b>Волновой график (M15) — {html.escape(a.signal.display_name)}</b>", reply_markup=MAIN_REPLY_KEYBOARD)
+                        self.send_wave_params(chat_id, a, "M15")
                         entry_kb = self._build_bingx_entry_keyboard(a.signal, a)
                         self.send_photo(chat_id, cp_ict, caption_html=format_signal_message_html(a.signal, a), reply_markup=entry_kb)
                 except Exception as e:

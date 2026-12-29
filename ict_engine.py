@@ -20,12 +20,13 @@ import datetime
 import math
 import time
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from config import load_settings
 from data_feed import Bar, ICTAssetData
 from neowave_engine import NEoWaveReport, analyze_neowave
 from wave_chart import WaveChart, build_wave_chart, from_log2, to_log2
+from wave_params import wave_parameters
 
 
 @dataclass
@@ -200,6 +201,8 @@ class FullICTAnalysis:
     chart_288m: Optional[WaveChart] = None
     chart_h1: Optional[WaveChart] = None
     chart_m15: Optional[WaveChart] = None
+    wave_params: Optional[Dict[str, Any]] = None
+    wave_params_by_tf: Dict[str, Any] = field(default_factory=dict)
 
 
 def _closed_bars(bars: List[Bar], period_sec: int, now_ts: float) -> List[Bar]:
@@ -1118,6 +1121,15 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
     neo_h1 = analyze_neowave(chart_h1, tick_size=tick)
     neo_m15 = analyze_neowave(chart_m15, tick_size=tick)
 
+    # Единые параметры Эллиотта + Нили по выбранной разметке каждого ТФ (только закрытые свечи).
+    wave_params_by_tf = {
+        "D1": wave_parameters(neo_d1.primary_pattern, chart_d1, bars_d1),
+        "288m": wave_parameters(neo_288m.primary_pattern, chart_288m, bars_288m),
+        "H1": wave_parameters(neo_h1.primary_pattern, chart_h1, bars_h1),
+        "M15": wave_parameters(neo_m15.primary_pattern, chart_m15, bars_m15),
+    }
+    focus_wave_params = wave_params_by_tf.get("M15") or wave_params_by_tf.get("H1")
+
     moat = _compute_moat(closed_data)
     river_h1 = _compute_river_channel(chart_h1, cur_p)
     river_m15 = _compute_river_channel(chart_m15, cur_p)
@@ -1431,4 +1443,6 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
         chart_288m=chart_288m,
         chart_h1=chart_h1,
         chart_m15=chart_m15,
+        wave_params=focus_wave_params,
+        wave_params_by_tf=wave_params_by_tf,
     )

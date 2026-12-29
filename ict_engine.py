@@ -1128,7 +1128,10 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
         "H1": wave_parameters(neo_h1.primary_pattern, chart_h1, bars_h1),
         "M15": wave_parameters(neo_m15.primary_pattern, chart_m15, bars_m15),
     }
-    focus_wave_params = wave_params_by_tf.get("M15") or wave_params_by_tf.get("H1")
+    focus_wave_params = next(
+        (wave_params_by_tf.get(tf) for tf in ("M15", "H1", "288m", "D1") if wave_params_by_tf.get(tf)),
+        None,
+    )
 
     moat = _compute_moat(closed_data)
     river_h1 = _compute_river_channel(chart_h1, cur_p)

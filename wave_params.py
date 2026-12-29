@@ -1036,6 +1036,7 @@ def wave_parameters(
     return {
         "pattern": code,
         "subtype": subtype,
+        "timeframe": tf,
         "ruleIds": sorted(rule_ids),
         "elliott": {
             "system": "Elliott",
@@ -1079,7 +1080,10 @@ def wave_params_for(analysis: Any, focus_tf: str = "M15") -> Optional[Dict[str, 
     if analysis is None:
         return None
     by_tf = getattr(analysis, "wave_params_by_tf", None) or {}
-    return by_tf.get(focus_tf) or by_tf.get("M15") or by_tf.get("H1") or getattr(analysis, "wave_params", None)
+    for tf in (focus_tf, "M15", "H1", "288m", "D1"):
+        if by_tf.get(tf):
+            return by_tf[tf]
+    return getattr(analysis, "wave_params", None)
 
 
 _MARK = {"pass": "✓", "fail": "✗", "watch": "?", "na": "—"}
@@ -1101,8 +1105,9 @@ def format_wave_params_html(params: Optional[Dict[str, Any]], max_len: int = 400
     n = params.get("neely") or {}
     arrow = "↑" if e.get("direction") == "UP" else "↓"
     degree = e.get("degree") or {}
+    tf = params.get("timeframe") or degree.get("timeframe")
     lines = [
-        "🧩 <b>Параметры волн · Эллиотт + Нили</b>",
+        "🧩 <b>Параметры волн · Эллиотт + Нили</b>" + (f" · {html.escape(str(tf))}" if tf else ""),
         f"Эллиотт: <b>{html.escape(str(e.get('label', '')))}</b> {arrow} · {html.escape(str(params.get('pattern', '')))}"
         + (f" · {html.escape(str(params.get('subtype')))}" if params.get("subtype") else "")
         + f" · {html.escape(str(degree.get('name', '')))} (не формальная степень)",

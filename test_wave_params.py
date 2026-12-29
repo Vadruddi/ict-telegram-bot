@@ -285,6 +285,10 @@ class WaveParamsTests(unittest.TestCase):
         analysis = N(wave_params=params_h1, wave_params_by_tf={"H1": params_h1})
         self.assertIs(wp.wave_params_for(analysis, "M15"), params_h1)
         self.assertIsNone(wp.wave_params_for(None, "M15"))
+        params_d1 = {"timeframe": "D1", "elliott": {"label": "зигзаг"}, "neely": {"group": "коррекция"}}
+        fallback = N(wave_params=None, wave_params_by_tf={"M15": None, "H1": None, "288m": None, "D1": params_d1})
+        self.assertIs(wp.wave_params_for(fallback, "H1"), params_d1)
+        self.assertIn("Параметры волн · Эллиотт + Нили</b> · D1", wp.format_wave_params_html(params_d1))
 
 
 if __name__ == "__main__":

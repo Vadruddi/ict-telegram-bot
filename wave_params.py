@@ -120,6 +120,11 @@ WAVE_RULES: Dict[str, Dict[str, str]] = {
         "source": "Neely, Mastering Elliott Wave, ch. 6 (Requirements for Pattern Confirmation)",
         "title": "A complex correction is confirmed only by confirming the standard correction that terminates it",
     },
+    "ADAPTATION_COMPLEX_TERMINAL_TAIL": {
+        "kind": "adaptation",
+        "source": "VahaWave working assumption",
+        "title": "The terminal standard correction of a complex pattern is represented by its last three alternating monowaves",
+    },
     "ADAPTATION_CONFIRMATION_BAR_CLOSE": {
         "kind": "adaptation",
         "source": "VahaWave working assumption",

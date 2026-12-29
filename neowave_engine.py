@@ -244,9 +244,15 @@ def evaluate_confirmation(
             result["detail"] = "категория треугольника не определена"
             return result
 
-    if kind in ("COMBINATION", "DIAMETRIC", "SYMMETRICAL"):
-        result["detail"] = "сложная коррекция подтверждается терминальной стандартной коррекцией; подразметка не выделена"
-        return result
+    complex_kind = kind in ("COMBINATION", "DIAMETRIC", "SYMMETRICAL")
+    correction = pat
+    if complex_kind:
+        # Терминальная стандартная коррекция сложного паттерна — последние три чередующиеся ноги.
+        correction = pat[-3:]
+        if not (correction[0].direction == correction[2].direction and correction[0].direction != correction[1].direction):
+            result["detail"] = "терминальная стандартная коррекция не выделяется: последние три ноги не чередуются"
+            return result
+        result["adaptationIds"].append("ADAPTATION_COMPLEX_TERMINAL_TAIL")
 
     if not post:
         result["detail"] = "нет закрытых свечей после паттерна"
@@ -279,24 +285,26 @@ def evaluate_confirmation(
             if status == "fail"
             else "ожидание пробоя линии 2–4 (срок t(5) ещё не истёк)"
         )
-    elif kind in ("ZIGZAG", "FLAT"):
-        line = lambda at: _line_value(pat[0].start_ts, pat[0].start_price, pat[1].end_ts, pat[1].end_price, at)
-        c_leg = pat[2]
+    elif kind in ("ZIGZAG", "FLAT", "COMBINATION", "DIAMETRIC", "SYMMETRICAL"):
+        c = correction
+        line = lambda at: _line_value(c[0].start_ts, c[0].start_price, c[1].end_ts, c[1].end_price, at)
+        c_leg = c[2]
         dur = max(1.0, float(c_leg.end_ts - c_leg.start_ts))
-        broke = lambda c, at: reversal * (c - line(at)) > 0
-        retraced = lambda c, at: reversal * (c - c_leg.start_price) >= 0
-        line_first = pat[1].abs_log2 < pat[0].abs_log2
+        broke = lambda c_, at: reversal * (c_ - line(at)) > 0
+        retraced = lambda c_, at: reversal * (c_ - c_leg.start_price) >= 0
+        line_first = c[1].abs_log2 < c[0].abs_log2
         first, second = (broke, retraced) if line_first else (retraced, broke)
         stage, status, s1, s2 = _two_stage(post, end_ts, dur, dur, first, second)
         order_txt = "пробой 0–B → ретрейсмент C" if line_first else "ретрейсмент C → пробой 0–B"
+        prefix = "терминальная стандартная коррекция: " if complex_kind else ""
         detail = (
-            f"стадия 2: {order_txt} в срок ≤ t(C)"
+            f"{prefix}стадия 2: {order_txt} в срок ≤ t(C)"
             if stage == 2
-            else f"стадия 1 ({order_txt.split(' → ')[0]}) в срок ≤ t(C); ждём вторую стадию"
+            else f"{prefix}стадия 1 ({order_txt.split(' → ')[0]}) в срок ≤ t(C); ждём вторую стадию"
             if stage == 1
-            else "дедлайн t(C) истёк без подтверждения"
+            else f"{prefix}дедлайн t(C) истёк без подтверждения"
             if status == "fail"
-            else f"ожидание стадии 1 ({order_txt.split(' → ')[0]}), срок t(C) ещё не истёк"
+            else f"{prefix}ожидание стадии 1 ({order_txt.split(' → ')[0]}), срок t(C) ещё не истёк"
         )
     elif kind == "TRIANGLE":
         if tri_kind == "expanding":

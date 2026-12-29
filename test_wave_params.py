@@ -257,10 +257,20 @@ class WaveParamsTests(unittest.TestCase):
         res = evaluate_confirmation(cand, term, _post([(76, 99)]), PERIOD)
         self.assertEqual(res["status"], "fail")
 
-    def test_complex_correction_confirmation_left_unmodelled(self):
+    def test_complex_correction_confirms_through_terminal_standard_correction(self):
         legs = _legs([(0, 100), (10, 80), (20, 90), (30, 70)])
-        res = evaluate_confirmation(N(code="WXY_DOWN", pattern="WXY_DOWN"), legs, _post([(35, 75)]), PERIOD)
-        self.assertEqual((res["status"], res["ruleId"]), ("na", "NEELY_CH6_COMPLEX_TERMINAL_CONFIRMATION"))
+        cand = N(code="WXY_DOWN", pattern="WXY_DOWN")
+        res = evaluate_confirmation(cand, legs, _post([(30, 85)]), PERIOD)
+        self.assertEqual((res["status"], res["stage"], res["direction"]), ("watch", 1, 1))
+        res = evaluate_confirmation(cand, legs, _post([(30, 85), (32, 91)]), PERIOD)
+        self.assertEqual((res["status"], res["stage"], res["ruleId"]), ("pass", 2, "NEELY_CH6_COMPLEX_TERMINAL_CONFIRMATION"))
+        self.assertIn("ADAPTATION_COMPLEX_TERMINAL_TAIL", res["adaptationIds"])
+        self.assertIn("ADAPTATION_COMPLEX_TERMINAL_TAIL", wp.WAVE_RULES)
+        # Last three legs do not alternate -> no terminal standard correction to confirm.
+        bad = _legs([(0, 100), (10, 80), (20, 70), (30, 90)])
+        res = evaluate_confirmation(cand, bad, _post([(35, 95)]), PERIOD)
+        self.assertEqual(res["status"], "na")
+        self.assertIn("не чередуются", res["detail"])
 
     def test_wave_params_puts_confirmation_check_on_closed_post_bars(self):
         params = _case("ZIGZAG", [(0, 100), (10, 90), (20, 93), (40, 80), (42, 95)], ["A", "B", "C"])

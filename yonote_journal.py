@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import os
 import queue
 import threading
@@ -13,6 +14,61 @@ import requests
 _queue=queue.Queue(maxsize=8)
 _worker_lock=threading.Lock()
 _worker=None
+
+ROOT_TITLE="OpenWawes"
+SIGNAL_TF_ORDER=("D1","H4","H1","288m","M15","M5")
+
+
+def normalize_tf(value):
+    raw=str(value or "").strip()
+    if not raw:
+        return ""
+    token=raw.split()[0]
+    up=token.upper().replace("М","M")
+    if up in ("D1","H4","H1","M15","M5"):
+        return up
+    if up in ("288","288M"):
+        return "288m"
+    return token
+
+
+def signal_tf(sig):
+    return normalize_tf(getattr(sig,"entry_timeframe",""))
+
+
+def tf_section_title(tf):
+    return f"Статистика {tf}"
+
+
+def _tf_parents_from_env():
+    raw=os.getenv("YONOTE_TF_PARENTS","").strip()
+    if not raw:
+        return {}
+    try:
+        data=json.loads(raw)
+    except ValueError as exc:
+        raise ValueError("Invalid YONOTE_TF_PARENTS") from exc
+    if not isinstance(data,dict):
+        raise ValueError("Invalid YONOTE_TF_PARENTS")
+    out={}
+    for key,value in data.items():
+        tf=normalize_tf(key)
+        if tf not in SIGNAL_TF_ORDER:
+            continue
+        if not isinstance(value,str) or not value.strip():
+            raise ValueError("Invalid YONOTE_TF_PARENTS")
+        out[tf]=value.strip()
+    return out
+
+
+def unpack_cfg(cfg):
+    if len(cfg)==5:
+        token,base,root,parent,hosts=cfg
+        tf_parents={}
+    else:
+        token,base,root,parent,hosts,tf_parents=cfg
+        tf_parents=dict(tf_parents or {})
+    return token,base,root,parent,hosts,tf_parents
 
 
 def _cfg():
@@ -27,7 +83,7 @@ def _cfg():
     if (not token or not root or not parent or not hosts or p.scheme!="https" or not p.hostname
             or p.username or p.password or p.query or p.fragment or p.path or p.port):
         raise ValueError("Missing or invalid journal configuration")
-    return token,base,root,parent,hosts
+    return token,base,root,parent,hosts,_tf_parents_from_env()
 
 
 def _transient(exc):
@@ -84,19 +140,24 @@ class YonoteAPI:
 def signal_title(method,sig):
     if method not in ("ICT","NEoWave"): raise ValueError("Invalid method")
     if sig.direction not in (-1,1): raise ValueError("Invalid direction")
-    symbol={"BTCUSDT":"BTC-USDT","ETHUSDT":"ETH-USDT","XAUUSD":"XAUUSD"}.get(sig.asset)
+    asset=str(getattr(sig,"asset","") or "")
+    symbol={"BTCUSDT":"BTC-USDT","ETHUSDT":"ETH-USDT","XAUUSD":"XAUUSD"}.get(asset)
+    if symbol is None and asset.endswith("USDT") and len(asset)>4:
+        symbol=f"{asset[:-4]}-USDT"
     if symbol is None: raise ValueError("Unknown asset")
     when=dt.datetime.fromtimestamp(sig.created_ts,dt.timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
     return f"{method} · {symbol} · {'Long' if sig.direction==1 else 'Short'} · {when}"
 
 
-def verify_scope(api,method,parent,root):
+def verify_scope(api,parent,root,expected_title=None):
     p=api.call("documents.info",{"id":parent})["data"]
-    if p.get("id")!=parent or p.get("title")!=method or p.get("parentDocumentId")!=root:
+    if p.get("id")!=parent or p.get("parentDocumentId")!=root or not p.get("collectionId"):
         raise ValueError("Parent not within configured journal")
+    if expected_title is not None and p.get("title")!=expected_title:
+        raise ValueError("Parent section mismatch")
     r=api.call("documents.info",{"id":root})["data"]
-    if (r.get("id")!=root or r.get("title")!="VahaTrade Signals" or r.get("parentDocumentId") is not None
-            or r.get("collectionId")!=p.get("collectionId") or not p.get("collectionId")):
+    if (r.get("id")!=root or r.get("title")!=ROOT_TITLE or r.get("parentDocumentId") is not None
+            or r.get("collectionId")!=p.get("collectionId")):
         raise ValueError("Wrong journal root")
     return p["collectionId"]
 
@@ -112,6 +173,30 @@ def find_existing(api,parent,title):
         if not page or len(page)<25: return None
         offset+=len(page)
     raise RuntimeError("Cannot verify duplicates")
+
+
+def resolve_tf_parent(api,tf,root,default_parent,tf_parents,*,create_missing=True):
+    """Return (parent_id, expected_title) for the timeframe section of a signal."""
+    if tf in SIGNAL_TF_ORDER:
+        title=tf_section_title(tf)
+        pid=(tf_parents or {}).get(tf)
+        if pid:
+            return pid,title
+        existing=find_existing(api,root,title)
+        if existing:
+            return existing,title
+        if not create_missing:
+            raise ValueError("TF section not configured")
+        info=api.call("documents.info",{"id":root})["data"]
+        collection=info.get("collectionId")
+        if not collection or info.get("title")!=ROOT_TITLE or info.get("parentDocumentId") is not None:
+            raise ValueError("Wrong journal root")
+        doc=api.call("documents.create",{"title":title,"text":"","collectionId":collection,
+                                         "parentDocumentId":root,"publish":True})["data"]
+        if doc.get("parentDocumentId")!=root or doc.get("collectionId")!=collection or not doc.get("id"):
+            raise ValueError("Created TF section outside journal")
+        return doc["id"],title
+    return default_parent,None
 
 
 def upload_png(api,doc,name,png,hosts):
@@ -218,9 +303,11 @@ def _append_links(api, docid, links):
 
 def publish_signal(method,sig,analysis,cfg,*,original_png=None):
     from journal_charts import capture_frames,render_chart
-    token,base,root,parent,hosts=cfg
+    token,base,root,parent,hosts,tf_parents=unpack_cfg(cfg)
     api=YonoteAPI(token,base)
-    collection=verify_scope(api,method,parent,root)
+    tf=signal_tf(sig)
+    parent,expected_title=resolve_tf_parent(api,tf,root,parent,tf_parents)
+    collection=verify_scope(api,parent,root,expected_title=expected_title)
     name=signal_title(method,sig)
     if find_existing(api,parent,name):
         return "duplicate (no writes)"

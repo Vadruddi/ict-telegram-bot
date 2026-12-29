@@ -71,8 +71,23 @@ class JournalTests(unittest.TestCase):
         self.assertEqual(yj.signal_title('ICT',sig()),'ICT · BTC-USDT · Long · 2027-01-15T08:00Z')
     def test_reject_wrong_parent_before_any_write(self):
         api=Mock(); api.call.side_effect=[{'data':{'id':'p','title':'ICT','parentDocumentId':'wrong','collectionId':'c'}}]
-        with self.assertRaises(ValueError): yj.verify_scope(api,'ICT','p','r')
+        with self.assertRaises(ValueError): yj.verify_scope(api,'p','r')
         self.assertEqual(api.call.call_count,1)
+    def test_reject_wrong_timeframe_section(self):
+        api=Mock(); api.call.side_effect=[{'data':{'id':'p','title':'Статистика M5','parentDocumentId':'r','collectionId':'c'}}]
+        with self.assertRaises(ValueError): yj.verify_scope(api,'p','r',expected_title='Статистика D1')
+        self.assertEqual(api.call.call_count,1)
+    def test_uni_signal_title_supported(self):
+        s=sig(); s.asset='UNIUSDT'
+        self.assertEqual(yj.signal_title('ICT',s),'ICT · UNI-USDT · Long · 2027-01-15T08:00Z')
+    def test_missing_tf_section_is_created_under_root(self):
+        api=Mock(); api.call.side_effect=[{'data':[]},
+            {'data':{'id':'r','title':'OpenWawes','parentDocumentId':None,'collectionId':'c'}},
+            {'data':{'id':'sec_d1','title':'Статистика D1','parentDocumentId':'r','collectionId':'c'}}]
+        pid,title=yj.resolve_tf_parent(api,'D1','r','p_card',{},create_missing=True)
+        self.assertEqual((pid,title),('sec_d1','Статистика D1'))
+        self.assertEqual(api.call.call_args_list[2].args[0],'documents.create')
+        self.assertEqual(api.call.call_args_list[2].args[1]['parentDocumentId'],'r')
     def test_duplicate_prevents_create(self):
         api=Mock(); api.call.side_effect=[{'data':[{'id':'existing','title':yj.signal_title('ICT',sig())}]}]
         self.assertEqual(yj.find_existing(api,'p',yj.signal_title('ICT',sig())),'existing')
@@ -99,7 +114,7 @@ class JournalTests(unittest.TestCase):
         raw=b"original-bot-png"
         d=N(source_label="spot"); api=Mock()
         api.call.side_effect=[{"data":{"id":"p","title":"ICT","parentDocumentId":"r","collectionId":"c"}},
-            {"data":{"id":"r","title":"VahaTrade Signals","parentDocumentId":None,"collectionId":"c"}},
+            {"data":{"id":"r","title":"OpenWawes","parentDocumentId":None,"collectionId":"c"}},
             {"data":[]},{"data":[]},{"data":{"id":"new","parentDocumentId":"p","collectionId":"c"}},{"data":{}}]
         f=ch.Frame("M15",900,bars(20,900),[],[],[],[],"demo")
         with patch.object(yj,"YonoteAPI",return_value=api),patch.object(ch,"capture_frames",return_value=[f]),\
@@ -113,7 +128,7 @@ class JournalTests(unittest.TestCase):
         d=N(source_label="spot")
         sig0=sig()
         api=Mock(); api.call.side_effect=[{"data":{"id":"p","title":"ICT","parentDocumentId":"r","collectionId":"c"}},
-            {"data":{"id":"r","title":"VahaTrade Signals","parentDocumentId":None,"collectionId":"c"}},
+            {"data":{"id":"r","title":"OpenWawes","parentDocumentId":None,"collectionId":"c"}},
             {"data":[]},{"data":[]},{"data":{"id":"new","parentDocumentId":"p","collectionId":"c"}},{"data":{}}]
         f=ch.Frame("M15",900,bars(20,900),[],[],[],[],"demo")
         with patch.object(yj,"YonoteAPI",return_value=api),patch.object(ch,"capture_frames",return_value=[f]),\

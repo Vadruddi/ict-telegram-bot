@@ -17,8 +17,9 @@ additionally verifies the destination before any create.
 | VAHATRADE_JOURNAL_ENABLED | 1 (unset or 0 disables) |
 | YONOTE_BASE_URL | HTTPS origin of your Yonote workspace, no trailing path |
 | YONOTE_API_TOKEN | dedicated secret Yonote token |
-| YONOTE_ROOT_ID | UUID of the root page titled VahaTrade Signals |
-| YONOTE_PARENT_ID | UUID of the ICT child of that root |
+| YONOTE_ROOT_ID | UUID of the root page titled OpenWawes |
+| YONOTE_PARENT_ID | UUID of the fallback section under that root (Карточки сделок) |
+| YONOTE_TF_PARENTS | JSON map of signal timeframe to section under OpenWawes, e.g. {"D1":"...","H4":"...","H1":"...","288m":"...","M15":"...","M5":"..."}; each signal card and its screenshots are created in the section of the timeframe that produced the signal (Статистика D1, Статистика H1, ...). A missing known section is created under the root automatically. |
 | YONOTE_UPLOAD_HOSTS | exact approved signed upload/download storage hostname(s), comma-separated (no URL or wildcard); use hosts verified by the existing local VahaTrade uploader |
 
 A disabled or incompletely configured integration does not make network calls
@@ -56,11 +57,22 @@ signed form, not the Yonote credential. The bytes are checked via the
 authenticated attachment redirect before embedding the image. No old
 documents, shares or deletes are touched.
 
-Run `python -m unittest -v test_journal` for offline tests. This branch is
-not deployed or live-verified against the account. Do a controlled first live
-test with the existing journal before merging/deployment. The native Yonote
-attachment embedding and signed storage origins must be confirmed using the
-actual account. Free Render can sleep or restart; the in-memory background
-queue is bounded and not durable. A failure is logged without credentials;
-a partial document is not automatically resent to avoid duplicates. Review
-and repair it manually. No actual trade fill or result is inferred.
+## Trade events (TP / SL / breakeven)
+
+The signal card lives in the section of its entry timeframe. When an active
+trade reaches TP1, TP2, the final TP, or a stop (including breakeven after TP1),
+a new chart is rendered as in the bot and appended to that same card with a
+unique event marker (`Journal event <RESULT> <signal_id>`). TP1 explicitly
+marks that the stop is moved to breakeven (БУ). Pending events are stored in
+the local SQLite `journal_events` table and retried by a background worker; an
+existing marker prevents duplicate screenshots.
+
+Run `python -m unittest discover -s . -p "test_*.py"` for offline tests
+(including `test_journal`, `test_journal_recovery`, `test_journal_events`).
+The native Yonote attachment embedding and signed storage origins must be
+confirmed using the actual account. Free Render can sleep or restart; the
+in-memory background queue is bounded and not durable while `journal_events`
+lives in the ephemeral SQLite database. A failure is logged without
+credentials; a partial document is not automatically resent to avoid
+duplicates. Review and repair it manually. No actual trade fill or result is
+inferred.

@@ -13,7 +13,7 @@ import time
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
-from journal_stops import save_stop, start_stop_worker
+from journal_stops import journal_enabled, save_trade_event, start_stop_worker
 from config import DB_PATH
 from ict_engine import FullICTAnalysis, ICTTradeSignal, price_decimals
 
@@ -33,6 +33,10 @@ class ActiveTradeRecord:
     position_size_label: str
     status: str                 # "OPEN", "TP1_BE", "TP2_LOCKED"
     created_ts: float
+    entry_timeframe: str = ""
+    model_name_ru: str = ""
+    rr_ratio: float = 0.0
+    confidence_score: float = 0.0
 
 
 @dataclass
@@ -77,10 +81,23 @@ def init_db() -> None:
                     tp3 REAL NOT NULL,
                     position_size_label TEXT NOT NULL,
                     status TEXT NOT NULL,
-                    created_ts REAL NOT NULL
+                    created_ts REAL NOT NULL,
+                    entry_timeframe TEXT DEFAULT '',
+                    model_name_ru TEXT DEFAULT '',
+                    rr_ratio REAL DEFAULT 0,
+                    confidence_score REAL DEFAULT 0
                 )
                 """
             )
+            at_cols = {row[1] for row in conn.execute("PRAGMA table_info(active_trades)").fetchall()}
+            for _col, _ddl in (
+                ("entry_timeframe", "TEXT DEFAULT ''"),
+                ("model_name_ru", "TEXT DEFAULT ''"),
+                ("rr_ratio", "REAL DEFAULT 0"),
+                ("confidence_score", "REAL DEFAULT 0"),
+            ):
+                if _col not in at_cols:
+                    conn.execute(f"ALTER TABLE active_trades ADD COLUMN {_col} {_ddl}")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS signal_history (
@@ -265,13 +282,17 @@ def register_new_signal(sig: ICTTradeSignal) -> None:
                 """
                 INSERT OR REPLACE INTO active_trades
                 (signal_id, asset, display_name, direction, entry_price, initial_stop, current_stop,
-                 tp1, tp2, tp3, position_size_label, status, created_ts)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?)
+                 tp1, tp2, tp3, position_size_label, status, created_ts,
+                 entry_timeframe, model_name_ru, rr_ratio, confidence_score)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?)
                 """,
                 (
                     sig.signal_id, sig.asset, sig.display_name, sig.direction,
                     sig.entry_price, sig.stop_loss, sig.stop_loss,
                     sig.tp1, sig.tp2, sig.tp3, sig.position_size_label, sig.created_ts,
+                    getattr(sig, "entry_timeframe", ""), getattr(sig, "model_name_ru", ""),
+                    float(getattr(sig, "rr_ratio", 0.0) or 0.0),
+                    float(getattr(sig, "confidence_score", 0.0) or 0.0),
                 ),
             )
             conn.execute(
@@ -302,6 +323,45 @@ def close_active_trade_manually(asset: str) -> bool:
             return True
         finally:
             conn.close()
+
+
+def _render_journal_event_png(analysis: FullICTAnalysis, tr: ActiveTradeRecord, stop_for_chart: float) -> Optional[bytes]:
+    """Скриншот карточки бота на момент события TP/SL (для YouNote)."""
+    if not journal_enabled():
+        return None
+    try:
+        from pathlib import Path
+        from types import SimpleNamespace
+        from chart_renderer import render_wave_chart
+
+        tf_raw = str(getattr(tr, "entry_timeframe", "") or "")
+        tf = tf_raw.split()[0] if tf_raw else ""
+        if tf not in ("D1", "H4", "H1", "288m", "M15", "M5"):
+            now_sig = getattr(analysis, "signal", None)
+            tf = now_sig.entry_timeframe.split()[0] if now_sig and now_sig.entry_timeframe else "H1"
+            if tf not in ("D1", "H4", "H1", "288m", "M15", "M5"):
+                tf = "H1"
+        risk = max(abs(tr.entry_price - tr.initial_stop), 1e-9)
+        rr = float(getattr(tr, "rr_ratio", 0.0) or 0.0) or abs(tr.tp3 - tr.entry_price) / risk
+        sig = SimpleNamespace(
+            asset=tr.asset,
+            display_name=tr.display_name,
+            direction=tr.direction,
+            entry_timeframe=f"{tf} (закрытая свеча, подтверждение Нили)",
+            entry_price=tr.entry_price,
+            stop_loss=float(stop_for_chart),
+            tp1=tr.tp1,
+            tp2=tr.tp2,
+            tp3=tr.tp3,
+            rr_ratio=rr,
+            model_name_ru=getattr(tr, "model_name_ru", "") or "Нили",
+        )
+        p = render_wave_chart(analysis, focus_tf=tf, override_signal=sig)
+        raw = Path(p).read_bytes()
+        return raw if raw.startswith(b"\x89PNG\r\n\x1a\n") else None
+    except Exception as exc:
+        print(f"[VahaTrade] event chart skipped ({type(exc).__name__})", flush=True)
+        return None
 
 
 def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent]:
@@ -363,7 +423,18 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
                         "UPDATE signal_history SET closed_price = ?, final_status = ?, closed_ts = ?, realized_r = ? WHERE signal_id = ?",
                         (tr.current_stop, st, time.time(), real_r, tr.signal_id),
                     )
-                    save_stop(conn, "ICT", tr, analysis, st, real_r)
+                    if st == "STOP_LOSS":
+                        stop_extra = f"Стоп-лосс: `{_fmt_p(asset, tr.current_stop)}` (вход `{_fmt_p(asset, tr.entry_price)}`)."
+                    elif st == "BREAKEVEN_AFTER_TP1":
+                        stop_extra = f"Стоп в БУ на уровне входа: `{_fmt_p(asset, tr.current_stop)}` (TP1 уже взят)."
+                    else:
+                        stop_extra = f"Трейлинг-стоп на уровне TP1: `{_fmt_p(asset, tr.current_stop)}`."
+                    save_trade_event(
+                        conn, "ICT", tr, analysis,
+                        event_type=st, exit_price=tr.current_stop, pnl=real_r,
+                        stop_for_chart=tr.current_stop, extra_text=stop_extra,
+                        bot_png=_render_journal_event_png(analysis, tr, tr.current_stop),
+                    )
                     events.append(ProtectionEvent(tr.signal_id, asset, "STOP_HIT", msg))
                     continue
 
@@ -392,6 +463,14 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
                         "UPDATE signal_history SET closed_price = ?, final_status = ?, closed_ts = ?, realized_r = ? WHERE signal_id = ?",
                         (tr.tp3, fin_st, time.time(), fin_r, tr.signal_id),
                     )
+                    fin_price = tr.tp2 if is_two_tp else tr.tp3
+                    save_trade_event(
+                        conn, "ICT", tr, analysis,
+                        event_type=fin_st, exit_price=fin_price, pnl=fin_r,
+                        stop_for_chart=tr.current_stop,
+                        extra_text=f"Финальная цель: `{_fmt_p(asset, fin_price)}` · стоп был на `{_fmt_p(asset, tr.current_stop)}`.",
+                        bot_png=_render_journal_event_png(analysis, tr, tr.current_stop),
+                    )
                     events.append(ProtectionEvent(tr.signal_id, asset, fin_st, msg))
                     continue
 
@@ -406,6 +485,13 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
                         f"  1) Закройте {part_txt} в прибыль.\n"
                         f"  2) Перенесите стоп остатка на уровень TP1: <code>{_fmt_p(asset, tr.tp1)}</code>.\n"
                         f"  3) Ждём финальный TP3: <code>{_fmt_p(asset, tr.tp3)}</code>."
+                    )
+                    save_trade_event(
+                        conn, "ICT", tr, analysis,
+                        event_type="TP2", exit_price=tr.tp2, pnl=round(tp2_r, 2),
+                        stop_for_chart=tr.tp1,
+                        extra_text=f"TP2: `{_fmt_p(asset, tr.tp2)}` · стоп перенесён на TP1: `{_fmt_p(asset, tr.tp1)}`.",
+                        bot_png=_render_journal_event_png(analysis, tr, tr.tp1),
                     )
                     events.append(ProtectionEvent(tr.signal_id, asset, "TP2", msg))
                     continue
@@ -426,6 +512,13 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
                         f"  1) Зафиксируйте {part1} позиции.\n"
                         f"  2) <b>Немедленно переставьте стоп-лосс в безубыток (БУ):</b> <code>{_fmt_p(asset, tr.entry_price)}</code>.\n"
                         f"{next_line}"
+                    )
+                    save_trade_event(
+                        conn, "ICT", tr, analysis,
+                        event_type="TP1_BE", exit_price=tr.tp1, pnl=round(tp1_r, 2),
+                        stop_for_chart=tr.entry_price,
+                        extra_text=f"TP1: `{_fmt_p(asset, tr.tp1)}` · стоп переведён в БУ: `{_fmt_p(asset, tr.entry_price)}`.",
+                        bot_png=_render_journal_event_png(analysis, tr, tr.entry_price),
                     )
                     events.append(ProtectionEvent(tr.signal_id, asset, "TP1_BE", msg))
                     continue

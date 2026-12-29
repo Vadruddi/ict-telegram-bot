@@ -27,7 +27,7 @@ class ConnectionRecoveryTests(unittest.TestCase):
     def test_failed_image_does_not_discard_successful_ones(self):
         api=Mock()
         api.call.side_effect=[{"data":{"id":"p","title":"ICT","parentDocumentId":"r","collectionId":"c"}},
-            {"data":{"id":"r","title":"VahaTrade Signals","parentDocumentId":None,"collectionId":"c"}},
+            {"data":{"id":"r","title":"OpenWawes","parentDocumentId":None,"collectionId":"c"}},
             {"data":[]},{"data":[]},{"data":{"id":"new","parentDocumentId":"p","collectionId":"c"}},{"data":{}}]
         f1=ch.Frame("M15",900,bars(20,900),[],[],[],[],"demo")
         f2=ch.Frame("M5",300,bars(20,300),[],[],[],[],"demo")
@@ -46,7 +46,7 @@ class ConnectionRecoveryTests(unittest.TestCase):
         url="https://yonote.example/api/attachments.redirect?id=497f6eca-6276-4993-bfeb-53cbbbba6f08"
         api=Mock()
         api.call.side_effect=[{"data":{"id":"p","title":"ICT","parentDocumentId":"r","collectionId":"c"}},
-            {"data":{"id":"r","title":"VahaTrade Signals","parentDocumentId":None,"collectionId":"c"}},
+            {"data":{"id":"r","title":"OpenWawes","parentDocumentId":None,"collectionId":"c"}},
             {"data":[]},{"data":[]},{"data":{"id":"new","parentDocumentId":"p","collectionId":"c"}},requests.ConnectionError("response lost")]
         api.markdown.return_value="![Original-bot]("+url+")"
         with patch.object(yj,"YonoteAPI",return_value=api),patch.object(ch,"capture_frames",return_value=[]),patch.object(yj,"upload_png",return_value=url),patch("time.sleep"):

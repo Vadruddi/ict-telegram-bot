@@ -736,10 +736,6 @@ def format_statistics_html(tz_offset_hours: int = 3) -> str:
 def format_signal_message_html(sig: ICTTradeSignal, analysis: FullICTAnalysis) -> str:
     asset = sig.asset
     emoji = "🟢" if sig.direction == 1 else "🔴"
-    reasons_block = "\n".join(f"  • {html.escape(r)}" for r in sig.reasons_ru)
-    confs = getattr(sig, "wave_confirmations", None) or []
-    conf_block = "\n".join(f"  • {html.escape(c)}" for c in confs) if confs else "  • —"
-
     act_ru = "КУПИТЬ" if sig.direction == 1 else "ПРОДАТЬ"
     r_str = f"{sig.risk_usd:.0f}" if abs(sig.risk_usd - round(sig.risk_usd)) < 0.005 else f"{sig.risk_usd:.2f}"
     pos_header = f"📦 <b>Сколько {act_ru} (стоп ${r_str}):</b>"
@@ -760,9 +756,6 @@ def format_signal_message_html(sig: ICTTradeSignal, analysis: FullICTAnalysis) -
         f"🏆 <b>TP3 (Финальная 1/3):</b> <code>{_fmt_p(asset, sig.tp3)}</code>  <i>(R:R = {sig.rr_ratio}:1)</i>\n"
     )
 
-    stop_basis = getattr(sig, "stop_basis_ru", "") or ""
-    meta_line = f"📐 <b>Стоп:</b> {html.escape(stop_basis)}\n" if stop_basis else ""
-
     return (
         f"{emoji} <b>СИГНАЛ НИЛИ: {html.escape(sig.display_name)} — {sig.direction_str}</b>\n"
         f"<i>{html.escape(sig.model_name_ru)}</i>\n"
@@ -772,13 +765,7 @@ def format_signal_message_html(sig: ICTTradeSignal, analysis: FullICTAnalysis) -
         f"{tp_block}"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"{pos_header}\n"
-        f"<code>{html.escape(sig.position_size_label)}</code>\n\n"
-        f"🧠 <b>Логика входа (оценка {sig.confidence_score:.0f}/100):</b>\n"
-        f"{reasons_block}\n\n"
-        f"⚡ <b>Подтверждение Нили:</b>\n"
-        f"{conf_block}\n\n"
-        f"{meta_line}"
-        f"📊 <b>План сейчас:</b> {html.escape(analysis.watch_hint_ru)}"
+        f"<code>{html.escape(sig.position_size_label)}</code>"
     )
 
 

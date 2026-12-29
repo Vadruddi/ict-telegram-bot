@@ -780,33 +780,9 @@ def format_full_digest_html(analysis: FullICTAnalysis) -> str:
         f_lbl = html.escape(d.futures_source_label or "фьючерс")
         fut_line = f"📈 <b>Цена ({f_lbl}):</b> <code>{_fmt_p(asset, d.futures_price)}</code>  <i>(разница со спотом: {diff_s})</i>\n"
 
-    tf_lines: List[str] = []
-    for tf in ("D1", "H4", "288m", "H1", "M15", "M5"):
-        neo = getattr(analysis, "neo_" + tf.lower(), None)
-        params = (getattr(analysis, "wave_params_by_tf", None) or {}).get(tf) or {}
-        if neo is None:
-            tf_lines.append(f"  • <b>{tf}:</b> нет данных")
-            continue
-        pat = neo.primary_pattern
-        conf = (params.get("neely") or {}).get("confirmation") or {}
-        if pat is not None:
-            conf_txt = f"{conf.get('status', 'na')}, стадия {int(conf.get('stage') or 0)}"
-            tf_lines.append(
-                f"  • <b>{tf}:</b> {html.escape(str(pat.name_ru))}"
-                + (f" [{html.escape(str(pat.subtype))}]" if getattr(pat, "subtype", "") else "")
-                + f" · подтверждение: {html.escape(conf_txt)}"
-            )
-        else:
-            tf_lines.append(f"  • <b>{tf}:</b> {html.escape(str(neo.phase_label_ru))}")
-
     return (
         f"📊 <b>ВОЛНОВОЙ РАЗБОР НИЛИ: {html.escape(d.display_name)}</b>\n"
         f"💵 <b>Цена:</b> <code>{_fmt_p(asset, d.last_price)}</code>  <i>({html.escape(d.source_label)})</i>\n"
         f"{fut_line}"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"🌊 <b>Паттерны и подтверждение (MEW гл. 6/10):</b>\n"
-        + "\n".join(tf_lines)
-        + "\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
         f"🎯 <b>План:</b> пунктир на графике — ожидаемый ход к цели и уровень «Триггер» на выбранном ТФ."
     )

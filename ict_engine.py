@@ -159,14 +159,14 @@ def _format_position_size(
     return risk_usd, f"{action_ru} {qty:.4f} {ticker} (~${notional:.0f} на BingX, с учётом ком.)"
 
 
-_SIGNAL_TF_ORDER = ("M15", "H1", "288m", "D1")
+_SIGNAL_TF_ORDER = ("M5", "M15", "H1", "H4", "288m", "D1")
 
 
 def _select_confirmed_setup(
     neo_by_tf: Dict[str, Optional[NEoWaveReport]],
     wp_by_tf: Dict[str, Any],
 ) -> Optional[Tuple[str, Any, Dict[str, Any], str, int, int]]:
-    """Первый подтверждённый паттерн: стадия pass выше watch, затем порядок M15 -> H1 -> 288m -> D1."""
+    """Первый подтверждённый паттерн: стадия pass выше watch, затем порядок M5 -> M15 -> H1 -> H4 -> 288m -> D1."""
     ranked: List[Tuple[Tuple[int, int], str, Any, Dict[str, Any], str, int, int]] = []
     for idx, tf in enumerate(_SIGNAL_TF_ORDER):
         neo = neo_by_tf.get(tf)

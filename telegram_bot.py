@@ -31,7 +31,7 @@ from bingx_trader import (
 )
 from chart_renderer import render_wave_chart
 from config import load_settings, register_chat_id, save_settings, update_setting
-from data_feed import fetch_btc_with_eth_smt, fetch_crypto_asset, fetch_eth_with_btc_smt
+from data_feed import fetch_btc_with_eth_smt, fetch_crypto_asset, fetch_eth_with_btc_smt, fetch_top_volume_assets
 from ict_engine import FullICTAnalysis, ICTTradeSignal, analyze_ict_full, price_decimals
 from profit_protection import (
     add_price_alert,
@@ -60,12 +60,14 @@ BOT_MENU_COMMANDS: List[Dict[str, str]] = [
     {"command": "btc", "description": "Биткоин: волновой разбор Нили"},
     {"command": "eth", "description": "Эфир: волновой разбор Нили"},
     {"command": "coin", "description": "Другая монета: волновой разбор по тикеру"},
+    {"command": "top", "description": "Топ-30 монет по объёму за 24ч и статус сканера"},
     {"command": "help", "description": "Памятка: правила Нили"},
 ]
 
 TIMEFRAMES: Tuple[str, ...] = ("D1", "H4", "H1", "M15", "M5")
 DEFAULT_TF = "H1"
 COIN_BUTTON = "🔎 Другая монета"
+TOP_BUTTON = "📡 Топ-30"
 
 
 def match_timeframe(text: str) -> Optional[str]:
@@ -79,6 +81,7 @@ def build_main_keyboard(selected_tf: str = DEFAULT_TF) -> Dict[str, Any]:
         "keyboard": [
             [{"text": "₿ Биткоин"}, {"text": "🔷 Эфир"}, {"text": COIN_BUTTON}],
             tf_row,
+            [{"text": TOP_BUTTON}],
         ],
         "resize_keyboard": True,
         "is_persistent": True,
@@ -121,6 +124,7 @@ class ICTBotService:
         self._stop_event = threading.Event()
         self._poll_thread: Optional[threading.Thread] = None
         self._scan_thread: Optional[threading.Thread] = None
+        self._top_scan_thread: Optional[threading.Thread] = None
         self._http = requests.Session()
         self._update_offset = 0
         self.bot_username: str = ""
@@ -133,6 +137,9 @@ class ICTBotService:
         self._chat_asset: Dict[int, str] = {}
         self._pending_order_plans: Dict[str, Tuple[float, OrderPlan]] = {}
         self._scan_lock = threading.Lock()
+        self._top_assets: List[Dict[str, Any]] = []
+        self._top_assets_ts: float = 0.0
+        self._top_cursor: int = 0
         init_db()
 
     def log(self, msg: str) -> None:
@@ -306,9 +313,11 @@ class ICTBotService:
         self._stop_event.clear()
         self._poll_thread = threading.Thread(target=self._poll_loop, name="ICTPoll", daemon=True)
         self._scan_thread = threading.Thread(target=self._scan_loop, name="ICTScan", daemon=True)
+        self._top_scan_thread = threading.Thread(target=self._top_scan_loop, name="ICTScanTop", daemon=True)
         self._poll_thread.start()
         self._scan_thread.start()
-        self.log(f"Волновой бот Нили @{self.bot_username} запущен! Сканируем BTC и ETH; другие монеты — по тикеру.")
+        self._top_scan_thread.start()
+        self.log(f"Волновой бот Нили @{self.bot_username} запущен! Сканируем BTC, ETH и топ-30 монет по объёму (D1/H4/H1/M15/M5).")
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -325,6 +334,55 @@ class ICTBotService:
         self.latest_analysis[analysis.data.asset] = analysis
         return analysis
 
+    def _process_analysis_signals(
+        self,
+        analysis: FullICTAnalysis,
+        asset: str,
+        cfg: Dict[str, Any],
+        has_subs: bool,
+        allow_new: bool,
+        strict_fresh_bar: bool = True,
+    ) -> None:
+        # 1. Ведение открытых сделок 24/7
+        for ev in evaluate_trade_management(analysis):
+            self.log(f"[Trade {asset}] {ev.event_type}")
+            if has_subs:
+                self.broadcast_text(ev.message_html)
+
+        # 2. Одноразовые ценовые алерты 24/7
+        for t_cid, al_html in evaluate_price_alerts(analysis):
+            self.log(f"[Alert {asset}] Сработал для {t_cid}")
+            self.send_text(t_cid, al_html, reply_markup=self._chat_kb(t_cid))
+
+        # 3. Новые сигналы (для BTC/ETH — строго один раз на свежей закрытой свече M15,
+        #    чтобы при перезапуске сервера не прилетел запоздалый сигнал)
+        sig = analysis.signal
+        bar_ts = getattr(analysis, "closed_m15_ts", 0)
+        already_processed_bar = False
+        if strict_fresh_bar:
+            already_processed_bar = bool(bar_ts) and self._last_signal_m15_ts.get(asset) == bar_ts
+            bar_age_sec = (time.time() - (bar_ts + 900)) if bar_ts else 0.0
+            if bar_ts and bar_age_sec > 210.0 and not already_processed_bar:
+                self._last_signal_m15_ts[asset] = bar_ts
+                already_processed_bar = True
+        if sig is not None and not already_processed_bar and can_open_new_signal(sig):
+            if bar_ts:
+                self._last_signal_m15_ts[asset] = bar_ts
+            if allow_new:
+                register_new_signal(sig)
+                sig_tf = sig.entry_timeframe.split()[0] if sig.entry_timeframe else "M5"
+                cp_wave = render_wave_chart(analysis, focus_tf=sig_tf, override_signal=sig)
+                enqueue_signal("ICT", sig, analysis, cp_wave)
+                msg_html = format_signal_message_html(sig, analysis)
+                self.log(f"СИГНАЛ {sig.asset} {sig.direction_str} ({sig.tp_mode}TP) @ {sig.entry_price} | SL {sig.stop_loss} | TP3 {sig.tp3}")
+                if has_subs:
+                    wave_cap = f"🌊 <b>Разметка Нили ({sig_tf}) — {html.escape(sig.display_name)}</b>"
+                    self.broadcast_photo_and_text(cp_wave, wave_cap, reply_markup=MAIN_REPLY_KEYBOARD)
+                    entry_kb = self._build_bingx_entry_keyboard(sig, analysis)
+                    self.broadcast_text(msg_html, reply_markup=entry_kb)
+            else:
+                self.log(f"Ночной тихий режим: пропущен новый вход по {sig.asset}.")
+
     def scan_once(self) -> None:
         with self._scan_lock:
             cfg = load_settings()
@@ -339,45 +397,7 @@ class ICTBotService:
                 except Exception as e:
                     self.log(f"Ошибка загрузки {asset}: {e}")
                     continue
-
-                # 1. Ведение открытых сделок 24/7
-                for ev in evaluate_trade_management(analysis):
-                    self.log(f"[Trade {asset}] {ev.event_type}")
-                    if has_subs:
-                        self.broadcast_text(ev.message_html)
-
-                # 2. Одноразовые ценовые алерты 24/7
-                for t_cid, al_html in evaluate_price_alerts(analysis):
-                    self.log(f"[Alert {asset}] Сработал для {t_cid}")
-                    self.send_text(t_cid, al_html, reply_markup=MAIN_REPLY_KEYBOARD)
-
-                # 3. Новые сигналы — строго ОДИН раз на СВЕЖЕЙ закрытой свече M15 (не старше 3.5 мин после закрытия,
-                #    чтобы при перезапуске сервера посреди 15-минутки не прилетел запоздалый сигнал)!
-                sig = analysis.signal
-                bar_ts = getattr(analysis, "closed_m15_ts", 0)
-                already_processed_bar = bool(bar_ts) and self._last_signal_m15_ts.get(asset) == bar_ts
-                bar_age_sec = (time.time() - (bar_ts + 900)) if bar_ts else 0.0
-                if bar_ts and bar_age_sec > 210.0 and not already_processed_bar:
-                    # Сервер только что перезапустился посреди свечи — фиксируем старый бар без отправки и ждём закрытия текущего
-                    self._last_signal_m15_ts[asset] = bar_ts
-                    already_processed_bar = True
-                if sig is not None and not already_processed_bar and can_open_new_signal(sig):
-                    if bar_ts:
-                        self._last_signal_m15_ts[asset] = bar_ts
-                    if allow_new:
-                        register_new_signal(sig)
-                        sig_tf = sig.entry_timeframe.split()[0] if sig.entry_timeframe else "M15"
-                        cp_wave = render_wave_chart(analysis, focus_tf=sig_tf, override_signal=sig)
-                        enqueue_signal("ICT", sig, analysis, cp_wave)
-                        msg_html = format_signal_message_html(sig, analysis)
-                        self.log(f"СИГНАЛ {sig.asset} {sig.direction_str} ({sig.tp_mode}TP) @ {sig.entry_price} | SL {sig.stop_loss} | TP3 {sig.tp3}")
-                        if has_subs:
-                            wave_cap = f"🌊 <b>Разметка Нили ({sig_tf}) — {html.escape(sig.display_name)}</b>"
-                            self.broadcast_photo_and_text(cp_wave, wave_cap, reply_markup=MAIN_REPLY_KEYBOARD)
-                            entry_kb = self._build_bingx_entry_keyboard(sig, analysis)
-                            self.broadcast_text(msg_html, reply_markup=entry_kb)
-                    else:
-                        self.log(f"Ночной тихий режим: пропущен новый вход по {sig.asset}.")
+                self._process_analysis_signals(analysis, asset, cfg, has_subs, allow_new, strict_fresh_bar=True)
 
             # 4. 24/7 Авто-БУ и очистка ордеров для сделок, открытых кнопкой на BingX
             try:
@@ -387,6 +407,62 @@ class ICTBotService:
                         self.broadcast_text(bx_msg)
             except Exception as e:
                 self.log(f"Ошибка BingX Auto-BE: {e}")
+
+    def _refresh_top_assets(self, force: bool = False) -> List[Dict[str, Any]]:
+        now = time.time()
+        if not force and self._top_assets and (now - self._top_assets_ts) < 600.0:
+            return self._top_assets
+        try:
+            limit = max(5, min(100, int(load_settings().get("top_assets_limit", 30))))
+            rows = fetch_top_volume_assets(limit=limit)
+        except Exception as e:
+            self.log(f"Топ-30: не удалось получить список по объёму: {e}")
+            return self._top_assets
+        if not rows:
+            return self._top_assets
+        self._top_assets = [
+            {"asset": a, "display_name": n, "volume": float(v)}
+            for a, n, v in rows
+        ]
+        self._top_assets_ts = now
+        return self._top_assets
+
+    def _top_scan_batch(self) -> None:
+        with self._scan_lock:
+            cfg = load_settings()
+            has_subs = bool(cfg.get("chat_ids"))
+            allow_new = is_within_active_hours(cfg)
+            top = self._refresh_top_assets()
+            scan_list = [it for it in top if it["asset"] not in ("BTCUSDT", "ETHUSDT")]
+            if not scan_list:
+                return
+            batch_size = max(1, min(15, int(cfg.get("top_scan_batch", 6))))
+            if self._top_cursor >= len(scan_list):
+                self._top_cursor = 0
+            batch = [scan_list[(self._top_cursor + i) % len(scan_list)] for i in range(min(batch_size, len(scan_list)))]
+            self._top_cursor = (self._top_cursor + len(batch)) % len(scan_list)
+            for it in batch:
+                if self._stop_event.is_set():
+                    break
+                asset = it["asset"]
+                try:
+                    analysis = self.run_single_asset_analysis(asset)
+                except Exception as e:
+                    self.log(f"[Топ-30] Ошибка загрузки {asset}: {e}")
+                    continue
+                self._process_analysis_signals(analysis, asset, cfg, has_subs, allow_new, strict_fresh_bar=False)
+
+    def _top_scan_loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                self._top_scan_batch()
+            except Exception as e:
+                self.log(f"Сбой цикла сканера топ-30: {e}")
+            wait_sec = max(30, int(load_settings().get("top_scan_interval_sec", 60)))
+            for _ in range(wait_sec):
+                if self._stop_event.is_set():
+                    break
+                time.sleep(1)
 
     def _scan_loop(self) -> None:
         while not self._stop_event.is_set():
@@ -420,8 +496,9 @@ class ICTBotService:
             f"💵 <b>Стоп/риск (BTC / ETH / другие монеты):</b> <code>${c_risk_s}</code> <i>(единый фиксированный стоп на BingX)</i>\n"
             f"🛡 <b>Авто-БУ BingX:</b> {auto_be_txt}\n"
             f"🕒 <b>Режим сигналов:</b> {q_txt}\n"
-            f"⚡ <b>Плечо BingX:</b> <b>{cur_lev}x</b>\n\n"
-            f"<i>Команды:</i> <code>/risk 50</code> | <code>/bingx</code> | <code>/leverage 20</code>"
+            f"⚡ <b>Плечо BingX:</b> <b>{cur_lev}x</b>\n"
+            f"📡 <b>Сканер топ-30:</b> по {int(load_settings().get('top_scan_batch', 6))} монет каждые {int(load_settings().get('top_scan_interval_sec', 60))} сек (D1/H4/H1/M15/M5)\n\n"
+            f"<i>Команды:</i> <code>/risk 50</code> | <code>/bingx</code> | <code>/leverage 20</code> | <code>/top</code>"
         )
         kb = {
             "inline_keyboard": [
@@ -518,7 +595,8 @@ class ICTBotService:
                 "• 🌊 <b>Волновая разметка D1 / H4 / H1 / M15 / M5:</b> импульс, терминал, плоскость, зигзаг, треугольники, диаметрик, симметрик и сложные коррекции\n"
                 "• ✅ <b>Подтверждение паттернов (MEW гл. 6/10)</b> по закрытым свечам\n"
                 "• 🎯 <b>На графике:</b> пунктир — куда ожидается цена, и уровень входа после пересечения триггера\n"
-                "• 📊 <b>Сигналы:</b> только по подтверждённому паттерну, стоп за экстремумом, цели 1R / 2R / 3R\n\n"
+                "• 📊 <b>Сигналы:</b> только по подтверждённому паттерну, стоп за экстремумом, цели 1R / 2R / 3R\n"
+                "• 📡 <b>Сканер топ-30:</b> бот постоянно мониторит 30 монет с наибольшим объёмом за 24ч на всех ТФ и присылает сигналы\n\n"
                 "👇 <b>Выберите монету и таймфрейм кнопками внизу:</b>"
             )
             self.send_text(chat_id, welcome, reply_markup=kb)
@@ -711,13 +789,41 @@ class ICTBotService:
                 "1️⃣ <b>Что считает бот:</b> волновая разметка Биткоина, Эфира и любой другой монеты по тикеру на D1 / H4 / H1 / M15 / M5 — импульс, терминал, плоскость, зигзаг, треугольники, диаметрик, симметрик, сложные коррекции.\n\n"
                 "2️⃣ <b>На графике:</b> волны паттерна, пунктир ожидаемого хода к цели и уровень входа после пересечения триггера (линия подтверждения / старт терминала).\n\n"
                 "3️⃣ <b>Сигналы:</b> только по подтверждённому паттерну (стадия 1+); стоп за экстремумом отмены паттерна + буфер, цели 1R / 2R / 3R (TP1/БУ → TP2 → TP3).\n\n"
-                "4️⃣ <b>Кнопки:</b> монета (₿ Биткоин / 🔷 Эфир / 🔎 Другая монета) и таймфрейм (D1 / H4 / H1 / M15 / M5).\n\n"
+                "4️⃣ <b>Кнопки:</b> монета (₿ Биткоин / 🔷 Эфир / 🔎 Другая монета), таймфрейм (D1 / H4 / H1 / M15 / M5) и 📡 Топ-30 — список монет с наибольшим объёмом за 24ч, которые бот постоянно сканирует и по которым присылает сигналы.\n\n"
                 "⚠️ <i>Числовые допущения — адаптации VahaWave, а не формальные правила Нили; они перечислены в wave_params.WAVE_RULES.</i>"
             )
             self.send_text(chat_id, guide, reply_markup=kb)
             return
 
-        menu_words = ("Биткоин", "Эфир", "Другая монета", "D1", "H4", "H1", "M15", "M5", "/")
+        if low == "/top" or "Топ-30" in text:
+            self._pending_crypto_risk.discard(chat_id)
+            self._pending_coin.discard(chat_id)
+            self._pending_alert_asset.pop(chat_id, None)
+            top = self._refresh_top_assets(force=not self._top_assets)
+            if not top:
+                self.send_text(chat_id, "⚠️ Не удалось получить список топ-30 по объёму за 24ч.", reply_markup=kb)
+                return
+            lines = [
+                "📡 <b>ТОП-30 МОНЕТ ПО ОБЪЁМУ ЗА 24Ч</b>",
+                f"<i>Сканер проверяет их по кругу на D1 / H4 / H1 / M15 / M5; монет в списке: {len(top)}.</i>",
+                "",
+            ]
+            for i, it in enumerate(top, 1):
+                a = self.latest_analysis.get(it["asset"])
+                if a is not None and a.signal is not None:
+                    sig_tf = a.signal.entry_timeframe.split()[0] if a.signal.entry_timeframe else ""
+                    extra = f" · 🎯 <b>{sig_tf} {'LONG' if a.signal.direction == 1 else 'SHORT'}</b>"
+                elif a is not None:
+                    extra = " · проверено"
+                else:
+                    extra = " · в очереди"
+                base = it["asset"][:-4] if it["asset"].endswith("USDT") else it["asset"]
+                vol_m = it["volume"] / 1e6
+                lines.append(f"{i}. <b>{base}</b> — ${vol_m:,.1f}M{extra}".replace(",", " "))
+            self.send_text(chat_id, "\n".join(lines), reply_markup=kb)
+            return
+
+        menu_words = ("Биткоин", "Эфир", "Другая монета", "Топ-30", "D1", "H4", "H1", "M15", "M5", "/")
 
         if chat_id in self._pending_crypto_risk:
             if not any(w in text for w in menu_words):

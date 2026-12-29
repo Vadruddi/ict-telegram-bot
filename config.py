@@ -36,6 +36,10 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "timezone_offset_hours": 3,
     # Интервал сканирования рынка (сек.)
     "scan_interval_sec": 60,
+    # Сканер топ-30 монет по обороту за 24ч
+    "top_assets_limit": 30,
+    "top_scan_batch": 6,
+    "top_scan_interval_sec": 60,
     # Символы и калибровка
     "btc_spot_symbol": "BTC-USDT",
     "eth_spot_symbol": "ETH-USDT",

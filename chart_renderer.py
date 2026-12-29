@@ -228,8 +228,10 @@ def render_wave_chart(
         prev_swing = next((s for s in reversed(chart.swings) if s.end_unit == first_unit), None)
         if prev_swing is not None:
             pattern_start_price = float(prev_swing.start_price)
-    # План без подтверждённого сигнала: пунктир «куда ждём цену» + цена входа после пересечения триггера.
-    outlook = None if sig is not None or pat is None else _pattern_outlook(
+    # План без подтверждённого сигнала: пунктир «куда ждём цену» + триггер.
+    # Если сигнал уже есть на другом ТФ — на этом ТФ пунктир не рисуем, чтобы не путать вход.
+    has_any_signal = analysis.signal is not None or override_signal is not None
+    outlook = None if has_any_signal or pat is None else _pattern_outlook(
         pat, chart, points_map, period_sec, bars, pattern_start_price, cur_price
     )
 
@@ -330,7 +332,7 @@ def render_wave_chart(
             if target is not None and target > 0:
                 add_mark(float(target), "Цель", C["up"], L)
             if outlook is not None:
-                add_mark(outlook["trigger"], "Вход", C["up"] if outlook["dir"] > 0 else C["down"], L)
+                add_mark(outlook["trigger"], "Триггер", C["up"] if outlook["dir"] > 0 else C["down"], L)
     add_mark(cur_price, "Цена", C["text"], L)
 
     # ---- Предварительная оценка высоты по текстовым блокам ----
@@ -543,13 +545,13 @@ def render_wave_chart(
         if outlook["crossed"]:
             path_pts = [(last_x, last_y), (end_x, target_y)]
             trig_x = last_x
-            trigger_txt = f"Вход по {_fmt_p(asset, outlook['trigger'])} (уже пересечён)"
+            trigger_txt = f"Триггер {_fmt_p(asset, outlook['trigger'])} (пересечён)"
         else:
             trig_x = last_x + future_span * 0.34
             path_pts = [(last_x, last_y), (trig_x, trig_y), (end_x, target_y)]
-            trigger_txt = f"Вход после {_fmt_p(asset, outlook['trigger'])}"
+            trigger_txt = f"Триггер после {_fmt_p(asset, outlook['trigger'])}"
         draw.ellipse([trig_x - 12, trig_y - 12, trig_x + 12, trig_y + 12], fill=C["chart"], outline=color, width=2)
-        draw.text((trig_x, trig_y + 1), "В", font=font(15, True), fill=color, anchor="mm")
+        draw.text((trig_x, trig_y + 1), "Т", font=font(14, True), fill=color, anchor="mm")
         above = trig_y - T > 40
         draw.text(
             (last_x + 14, trig_y - 12 if above else trig_y + 12),

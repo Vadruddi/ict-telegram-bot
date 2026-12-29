@@ -271,6 +271,62 @@ def fetch_eth_with_btc_smt() -> ICTAssetData:
 
 
 # =====================================================================
+# ТОП-30 МОНЕТ ПО ОБЪЁМУ ЗА 24Ч (Binance Spot, резерв — BingX Spot)
+# =====================================================================
+
+_EXCLUDED_TOP_BASES = {
+    "USDT", "USDC", "BUSD", "TUSD", "FDUSD", "DAI", "USDP", "USDD", "PYUSD", "RLUSD",
+    "USD1", "XUSD", "FRAX", "USDE", "USDS", "GHO", "EUR", "EURC", "EURI", "AEUR",
+    "GBP", "AUD", "TRY", "BRL", "ARS", "USD", "UST", "USTC", "XAUT", "PAXG",
+}
+
+
+def fetch_top_volume_assets(limit: int = 30) -> List[Tuple[str, str, float]]:
+    """Топ USDT-монет по обороту за 24 часа: [(asset, display_name, quote_volume_usd), ...]."""
+    best: Dict[str, float] = {}
+    try:
+        r = _SESSION.get("https://api.binance.com/api/v3/ticker/24hr", timeout=15)
+        r.raise_for_status()
+        for item in r.json():
+            sym = str(item.get("symbol") or "").upper()
+            if not sym.endswith("USDT") or len(sym) <= 4:
+                continue
+            base = sym[:-4]
+            if not (2 <= len(base) <= 12) or not base.isalnum() or base in _EXCLUDED_TOP_BASES:
+                continue
+            try:
+                qv = float(item.get("quoteVolume") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if qv > 0:
+                best[base] = max(best.get(base, 0.0), qv)
+    except Exception:
+        best = {}
+    if not best:
+        try:
+            r = _SESSION.get("https://open-api.bingx.com/openApi/spot/v1/ticker/24hr", timeout=15)
+            r.raise_for_status()
+            payload = r.json()
+            for item in payload.get("data") or []:
+                sym = str(item.get("symbol") or "").upper()
+                if not sym.endswith("-USDT") or len(sym) <= 5:
+                    continue
+                base = sym[:-5]
+                if not (2 <= len(base) <= 12) or not base.isalnum() or base in _EXCLUDED_TOP_BASES:
+                    continue
+                try:
+                    qv = float(item.get("quoteVolume") or 0.0)
+                except (TypeError, ValueError):
+                    continue
+                if qv > 0:
+                    best[base] = max(best.get(base, 0.0), qv)
+        except Exception:
+            best = {}
+    ranked = sorted(best.items(), key=lambda kv: kv[1], reverse=True)[: max(1, int(limit))]
+    return [(f"{base}USDT", f"{base} (USDT)", qv) for base, qv in ranked]
+
+
+# =====================================================================
 # ЛЮБАЯ МОНЕТА ПО ТИКЕРУ (BingX Spot, резерв — Binance Spot)
 # =====================================================================
 

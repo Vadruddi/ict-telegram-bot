@@ -29,7 +29,7 @@ from bingx_trader import (
     manage_open_bingx_trades,
     prepare_order_plan,
 )
-from chart_renderer import render_wave_chart
+from chart_renderer import render_candle_chart, render_wave_chart
 from config import load_settings, register_chat_id, save_settings, update_setting
 from data_feed import fetch_btc_with_eth_smt, fetch_eth_with_btc_smt, fetch_gold_with_silver_smt
 from ict_engine import FullICTAnalysis, ICTTradeSignal, analyze_ict_full, is_gold_forex_weekend
@@ -204,6 +204,20 @@ class ICTBotService:
         for cid in load_settings().get("chat_ids", []):
             self.send_photo(int(cid), photo_path, caption_html=text_html, reply_markup=rm)
 
+    def send_two_charts(
+        self,
+        chat_id: int,
+        analysis: FullICTAnalysis,
+        focus_tf: str,
+        title: str,
+        override_signal: Optional[ICTTradeSignal] = None,
+    ) -> None:
+        tf = focus_tf
+        cp_wave = render_wave_chart(analysis, focus_tf=tf, override_signal=override_signal)
+        self.send_photo(chat_id, cp_wave, caption_html=f"🌊 <b>Волновой график ({tf}) — {html.escape(title)}</b>", reply_markup=MAIN_REPLY_KEYBOARD)
+        cp_candle = render_candle_chart(analysis, focus_tf=tf, override_signal=override_signal)
+        self.send_photo(chat_id, cp_candle, caption_html=f"🕯 <b>Свечи ({tf}) — {html.escape(title)}</b>", reply_markup=MAIN_REPLY_KEYBOARD)
+
     def send_wave_params(self, chat_id: int, analysis: FullICTAnalysis, focus_tf: str = "M15") -> None:
         text = format_wave_params_html(wave_params_for(analysis, focus_tf))
         if text:
@@ -328,6 +342,9 @@ class ICTBotService:
                         if has_subs:
                             wave_cap = f"🌊 <b>Волновой график (M15) — {html.escape(sig.display_name)}</b>"
                             self.broadcast_photo_and_text(cp_wave, wave_cap, reply_markup=MAIN_REPLY_KEYBOARD)
+                            cp_candle = render_candle_chart(analysis, focus_tf="M15", override_signal=sig)
+                            candle_cap = f"🕯 <b>Свечи (M15) — {html.escape(sig.display_name)}</b>"
+                            self.broadcast_photo_and_text(cp_candle, candle_cap, reply_markup=MAIN_REPLY_KEYBOARD)
                             self.broadcast_wave_params(analysis, "M15")
                             entry_kb = self._build_bingx_entry_keyboard(sig, analysis)
                             self.broadcast_text(msg_html, reply_markup=entry_kb)
@@ -640,8 +657,7 @@ class ICTBotService:
             try:
                 a = self.run_single_asset_analysis("XAUUSD")
                 tf = "M15" if a.signal else "H1"
-                cp_wave = render_wave_chart(a, focus_tf=tf)
-                self.send_photo(chat_id, cp_wave, caption_html=f"🌊 <b>Волновой график ({tf}) — {html.escape(a.data.display_name)}</b>", reply_markup=MAIN_REPLY_KEYBOARD)
+                self.send_two_charts(chat_id, a, tf, a.data.display_name)
                 self.send_text(chat_id, format_full_digest_html(a), reply_markup=MAIN_REPLY_KEYBOARD)
                 self.send_wave_params(chat_id, a, tf)
                 if a.signal:
@@ -656,8 +672,7 @@ class ICTBotService:
             try:
                 a = self.run_single_asset_analysis("BTCUSDT")
                 tf = "M15" if a.signal else "H1"
-                cp_wave = render_wave_chart(a, focus_tf=tf)
-                self.send_photo(chat_id, cp_wave, caption_html=f"🌊 <b>Волновой график ({tf}) — {html.escape(a.data.display_name)}</b>", reply_markup=MAIN_REPLY_KEYBOARD)
+                self.send_two_charts(chat_id, a, tf, a.data.display_name)
                 self.send_text(chat_id, format_full_digest_html(a), reply_markup=MAIN_REPLY_KEYBOARD)
                 self.send_wave_params(chat_id, a, tf)
                 if a.signal:
@@ -672,8 +687,7 @@ class ICTBotService:
             try:
                 a = self.run_single_asset_analysis("ETHUSDT")
                 tf = "M15" if a.signal else "H1"
-                cp_wave = render_wave_chart(a, focus_tf=tf)
-                self.send_photo(chat_id, cp_wave, caption_html=f"🌊 <b>Волновой график ({tf}) — {html.escape(a.data.display_name)}</b>", reply_markup=MAIN_REPLY_KEYBOARD)
+                self.send_two_charts(chat_id, a, tf, a.data.display_name)
                 self.send_text(chat_id, format_full_digest_html(a), reply_markup=MAIN_REPLY_KEYBOARD)
                 self.send_wave_params(chat_id, a, tf)
                 if a.signal:
@@ -718,6 +732,8 @@ class ICTBotService:
                         if journal_new:
                             enqueue_signal("ICT", a.signal, a, cp_wave)
                         self.send_photo(chat_id, cp_wave, caption_html=f"🌊 <b>Волновой график ({tf}) — {html.escape(a.signal.display_name)}</b>", reply_markup=MAIN_REPLY_KEYBOARD)
+                        cp_candle = render_candle_chart(a, focus_tf=tf, override_signal=a.signal)
+                        self.send_photo(chat_id, cp_candle, caption_html=f"🕯 <b>Свечи ({tf}) — {html.escape(a.signal.display_name)}</b>", reply_markup=MAIN_REPLY_KEYBOARD)
                         self.send_wave_params(chat_id, a, tf)
                         entry_kb = self._build_bingx_entry_keyboard(a.signal, a)
                         self.send_text(chat_id, format_signal_message_html(a.signal, a), reply_markup=entry_kb)

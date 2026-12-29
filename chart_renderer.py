@@ -293,3 +293,209 @@ def render_wave_chart(
         pass
     img.convert("RGB").save(out_path, "PNG")
     return out_path
+
+
+def render_candle_chart(
+    analysis: FullICTAnalysis,
+    focus_tf: str = "M15",
+    override_signal: Optional[ICTTradeSignal] = None,
+) -> Path:
+    """Свечной график с разметкой Нили, линией отмены/цели и уровнями сделки."""
+    import datetime
+
+    if focus_tf == "H1":
+        bars = list(analysis.data.bars_h1 or [])
+        chart = analysis.chart_h1 or build_wave_chart(analysis.data.bars_h1, "H1", 3600, sub_bars=analysis.data.bars_m5, target_monowaves=44)
+        neo = analysis.neo_h1
+    else:
+        bars = list(analysis.data.bars_m15 or [])
+        chart = analysis.chart_m15 or build_wave_chart(analysis.data.bars_m15, "M15", 900, sub_bars=analysis.data.bars_m1, target_monowaves=44)
+        neo = analysis.neo_m15
+
+    bars = [b for b in bars if b.close > 0 and b.high > 0 and b.low > 0][-90:]
+    sig = override_signal or analysis.signal
+    asset = analysis.data.asset
+    cur_price = analysis.data.last_price
+    tf = chart.timeframe if chart.timeframe in ("H1", "M15") else focus_tf
+
+    W, H = 1360, 860
+    img = Image.new("RGBA", (W, H), (13, 17, 26, 255))
+    draw = ImageDraw.Draw(img)
+    f_title = _load_font(23, bold=True)
+    f_sub = _load_font(15, bold=False)
+    f_sub_b = _load_font(15, bold=True)
+    f_small = _load_font(13, bold=False)
+    f_mono = _load_font(13, bold=True, mono=True)
+    f_badge = _load_font(13, bold=True)
+
+    draw.rectangle([0, 0, W, 118], fill=(19, 25, 38, 255))
+    draw.line([(0, 118), (W, 118)], fill=(45, 58, 84, 255), width=2)
+    draw.text((24, 16), f"{analysis.data.display_name}  •  Свечи ({tf})", font=f_title, fill=(242, 246, 252))
+    draw.text(
+        (24, 50),
+        f"Цена: {_fmt_p(asset, cur_price)}   |   Источник: {analysis.data.source_label}   |   Свечей: {len(bars)}   |   Шкала Log2",
+        font=f_sub,
+        fill=(172, 186, 212),
+    )
+
+    pat = neo.primary_pattern
+    bias_dir = pat.expected_next_dir if pat else neo.psych_trend_dir
+    bias_color = (46, 213, 115) if bias_dir == 1 else ((255, 92, 92) if bias_dir == -1 else (245, 195, 68))
+    pat_txt = (f"{pat.name_ru} [{pat.subtype}]" if pat else neo.phase_label_ru)
+    draw.text((24, 80), f"Волны: {str(pat_txt)[:96]}", font=f_sub_b, fill=bias_color)
+
+    params = (getattr(analysis, "wave_params_by_tf", None) or {}).get(tf) or {}
+    conf = (params.get("neely") or {}).get("confirmation") or {}
+    conf_col = (46, 213, 115) if conf.get("status") == "pass" else ((245, 195, 68) if conf.get("status") == "watch" else (120, 146, 185))
+    draw.rounded_rectangle([W - 365, 16, W - 20, 104], radius=10, fill=(26, 34, 52, 255), outline=conf_col, width=2)
+    draw.text((W - 350, 26), f"Подтверждение: {conf.get('status', 'na')} (стадия {int(conf.get('stage') or 0)})", font=f_sub_b, fill=conf_col)
+    arrows = " | ".join(
+        ("▲ " if getattr(neo_x, "psych_trend_dir", 0) == 1 else "▼ ") + name
+        for name, neo_x in (("D1", analysis.neo_d1), ("288m", analysis.neo_288m), ("H1", analysis.neo_h1), ("M15", analysis.neo_m15))
+    )
+    draw.text((W - 350, 54), f"Тренд Нили: {arrows}", font=f_small, fill=(214, 224, 242))
+    draw.text((W - 350, 76), f"Фаза: {str(neo.phase_label_ru)[:38]}", font=f_small, fill=(162, 176, 202))
+
+    if not bars:
+        draw.text((80, 380), "Нет свечных данных для графика", font=f_title, fill=(200, 210, 230))
+        out_path = CHARTS_DIR / f"CANDLE_{asset}_{tf}_{int(time.time())}.png"
+        img.convert("RGB").save(out_path, "PNG")
+        return out_path
+
+    left_x, top_y = 32, 138
+    right_x, bot_y = W - 190, H - 64
+    plot_w, plot_h = right_x - left_x, bot_y - top_y
+
+    all_prices = [b.high for b in bars] + [b.low for b in bars] + [cur_price]
+    if pat is not None:
+        for value in (getattr(pat, "invalidation_price", None), getattr(pat, "projected_target", None)):
+            if value is not None and value > 0:
+                all_prices.append(float(value))
+    if sig and sig.asset == asset:
+        all_prices.extend([sig.entry_price, sig.stop_loss, sig.tp1, sig.tp2, sig.tp3])
+    p_min, p_max = min(all_prices), max(all_prices)
+    log_min, log_max = to_log2(p_min), to_log2(p_max)
+    pad = max((log_max - log_min) * 0.08, 0.0012)
+    log_min -= pad
+    log_max += pad
+
+    def y_of_log(lg: float) -> int:
+        return int(bot_y - ((lg - log_min) / max(1e-8, log_max - log_min)) * plot_h)
+
+    def y_of_p(pp: float) -> int:
+        return y_of_log(to_log2(pp))
+
+    draw.rectangle([left_x, top_y, right_x, bot_y], fill=(16, 21, 33), outline=(40, 52, 76), width=1)
+    for g in range(9):
+        lg = log_min + (g / 8.0) * (log_max - log_min)
+        gy = y_of_log(lg)
+        draw.line([(left_x, gy), (right_x, gy)], fill=(30, 39, 58), width=1)
+        draw.text((right_x + 10, gy - 8), _fmt_p(asset, from_log2(lg)), font=f_mono, fill=(138, 154, 184))
+
+    n = len(bars)
+    step = plot_w / max(1, n)
+    def x_of_idx(idx: float) -> int:
+        return int(left_x + (idx + 0.5) * step)
+
+    first_ts, last_ts = bars[0].timestamp, bars[-1].timestamp
+    ts_span = max(1.0, float(last_ts - first_ts))
+    def x_of_ts(ts: float) -> Optional[int]:
+        if ts < first_ts or ts > last_ts:
+            return None
+        return int(left_x + ((ts - first_ts) / ts_span) * plot_w)
+
+    # Сетка времени
+    tick_idx = sorted(set(round(i * (n - 1) / 5) for i in range(6)))
+    for i in tick_idx:
+        xx = x_of_idx(i)
+        draw.line([(xx, top_y), (xx, bot_y)], fill=(30, 39, 58), width=1)
+        dt = datetime.datetime.fromtimestamp(bars[i].timestamp, tz=datetime.timezone.utc)
+        draw.text((xx, bot_y + 10), dt.strftime("%d.%m %H:%M"), font=f_small, fill=(138, 154, 184), anchor="mt")
+
+    # Свечи
+    bw = max(3, int(step * 0.62))
+    for i, b in enumerate(bars):
+        xx = x_of_idx(i)
+        up = b.close >= b.open
+        col = (46, 213, 115) if up else (255, 92, 92)
+        draw.line([(xx, y_of_p(b.high)), (xx, y_of_p(b.low))], fill=col, width=2)
+        y_open, y_close = y_of_p(b.open), y_of_p(b.close)
+        top_b, bot_b = min(y_open, y_close), max(y_open, y_close)
+        if bot_b - top_b < 2:
+            bot_b = top_b + 2
+        draw.rectangle([xx - bw // 2, top_b, xx + bw // 2, bot_b], fill=col)
+
+    # Моноволны поверх свечей
+    if chart.monowaves:
+        pts: List[Tuple[int, int]] = []
+        for m in chart.monowaves:
+            x1 = x_of_ts(m.start_ts)
+            x2 = x_of_ts(m.end_ts)
+            if x1 is not None and x2 is not None:
+                pts.extend([(x1, y_of_p(m.start_price)), (x2, y_of_p(m.end_price))])
+        if len(pts) >= 2:
+            draw.line(pts, fill=(108, 196, 255), width=2)
+
+    # Метки паттерна
+    if pat is not None:
+        pmap = {pt.time_unit: pt.timestamp for pt in chart.points}
+        for unit, price, label in pat.labels:
+            ts = pmap.get(unit)
+            if ts is None:
+                continue
+            lx = x_of_ts(ts)
+            if lx is None or not (top_y <= y_of_p(price) <= bot_y):
+                continue
+            ly = y_of_p(price)
+            by = max(top_y + 14, min(bot_y - 14, ly - 22 if price >= cur_price else ly + 22))
+            draw.ellipse([lx - 12, by - 12, lx + 12, by + 12], fill=(255, 196, 45), outline=(20, 24, 34), width=2)
+            draw.text((lx - 5, by - 8), str(label), font=f_badge, fill=(15, 18, 26))
+
+    # Горизонтальные уровни
+    used_ys: List[int] = []
+    def _level(price: float, title: str, color: Tuple[int, int, int]):
+        ly = y_of_p(price)
+        if not (top_y <= ly <= bot_y):
+            return
+        draw.line([(left_x, ly), (right_x, ly)], fill=color, width=2)
+        by = ly
+        for prev in used_ys:
+            if abs(by - prev) < 23:
+                by = prev + 23 if by >= prev else prev - 23
+        by = max(top_y + 12, min(bot_y - 12, by))
+        used_ys.append(by)
+        draw.rounded_rectangle([right_x + 4, by - 11, W - 8, by + 11], radius=5, fill=color)
+        draw.text((right_x + 9, by - 8), f"{title} {_fmt_p(asset, price)}", font=f_mono, fill=(12, 16, 24))
+
+    if sig and sig.asset == asset:
+        _level(sig.entry_price, "ВХОД", (88, 178, 255))
+        _level(sig.stop_loss, "СТОП", (255, 92, 92))
+        _level(sig.tp1, "TP1/БУ", (130, 232, 158))
+        _level(sig.tp2, "TP2", (64, 218, 128))
+        _level(sig.tp3, "TP3", (255, 212, 68))
+    else:
+        _level(cur_price, "ЦЕНА", (108, 196, 255))
+        if pat is not None:
+            inval = getattr(pat, "invalidation_price", None)
+            if inval is not None and inval > 0:
+                _level(float(inval), "ОТМЕНА", (255, 145, 95))
+            target = getattr(pat, "projected_target", None)
+            if target is not None and target > 0:
+                _level(float(target), "ЦЕЛЬ", (130, 232, 158))
+
+    draw.text(
+        (left_x, bot_y + 22),
+        "Зелёные/красные: свечи  |  Голубая линия: моноволны Нили  |  Жёлтые метки: разметка паттерна  |  Оранжевая: отмена",
+        font=_load_font(12, bold=False),
+        fill=(146, 162, 192),
+    )
+
+    out_path = CHARTS_DIR / f"CANDLE_{asset}_{tf}_{int(time.time())}.png"
+    try:
+        old = sorted(CHARTS_DIR.glob("*.png"), key=lambda q: q.stat().st_mtime)
+        for q in old[:-40]:
+            q.unlink(missing_ok=True)
+    except Exception:
+        pass
+    img.convert("RGB").save(out_path, "PNG")
+    return out_path

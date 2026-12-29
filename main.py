@@ -18,7 +18,7 @@ import time
 from typing import Optional
 
 from bingx_trader import is_configured as bingx_is_configured, is_test_mode as bingx_is_test_mode
-from chart_renderer import render_wave_chart
+from chart_renderer import render_candle_chart, render_wave_chart
 from config import register_chat_id, update_setting
 from profit_protection import format_full_digest_html, get_active_trades
 from telegram_bot import ICTBotService
@@ -153,10 +153,13 @@ def run_self_test() -> None:
         a = svc.run_single_asset_analysis(asset)
         p_h1 = render_wave_chart(a, focus_tf="H1")
         p_m15 = render_wave_chart(a, focus_tf="M15")
+        p_candle_h1 = render_candle_chart(a, focus_tf="H1")
+        p_candle_m15 = render_candle_chart(a, focus_tf="M15")
         print(f"\n[{asset}] {a.data.display_name} = {a.data.last_price}")
         print(f"  План: {a.watch_hint_ru}")
         print(f"  Сигнал сейчас: {a.signal.model_name_ru if a.signal else 'нет'}")
         print(f"  PNG графики: {p_h1.name} ({p_h1.stat().st_size} б), {p_m15.name} ({p_m15.stat().st_size} б)")
+        print(f"  Свечи: {p_candle_h1.name} ({p_candle_h1.stat().st_size} б), {p_candle_m15.name} ({p_candle_m15.stat().st_size} б)")
         _ = format_full_digest_html(a)
     print("\n=== ВСЕ МОДУЛИ ВОЛНОВОГО БОТА ПРОШЛИ ПРОВЕРКУ БЕЗ ОШИБОК ===", flush=True)
 

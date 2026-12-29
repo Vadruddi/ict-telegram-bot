@@ -13,7 +13,7 @@ import html
 import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from neowave_engine import PatternMatch
+from neowave_engine import PatternMatch, evaluate_confirmation
 from wave_chart import Monowave, WaveChart
 
 # ---------------------------------------------------------------------------
@@ -89,6 +89,46 @@ WAVE_RULES: Dict[str, Dict[str, str]] = {
         "kind": "rule",
         "source": "Neely, Mastering Elliott Wave, ch. 5; QOW 3782",
         "title": "Terminal impulse (diagonal) allows wave-4 overlap and contracting legs",
+    },
+    "NEELY_CH6_IMPULSE_CONFIRMATION": {
+        "kind": "rule",
+        "source": "Neely, Mastering Elliott Wave, ch. 6 (Basic Rules of Logic 6-1, 6-2); QOW 18",
+        "title": "Impulse confirms in two stages within wave-5 time: 2-4 line break, then full retracement of wave 5",
+    },
+    "NEELY_CH6_CORRECTION_CONFIRMATION": {
+        "kind": "rule",
+        "source": "Neely, Mastering Elliott Wave, ch. 6 (Basic Rules of Logic 6-3, 6-4)",
+        "title": "Flat/zigzag confirms in two stages within wave-C time: 0-B line break and full retracement of wave C; order follows B vs A in price",
+    },
+    "NEELY_CH6_TRIANGLE_CONFIRMATION": {
+        "kind": "rule",
+        "source": "Neely, Mastering Elliott Wave, ch. 6 (Basic Rules of Logic 6-4, 6-5)",
+        "title": "Contracting triangle confirms sequentially: B-D line break inside wave-e time, then thrust beyond the triangle extreme within <50% of triangle duration",
+    },
+    "NEELY_CH6_EXPANDING_NON_CONFIRMATION": {
+        "kind": "rule",
+        "source": "Neely, Mastering Elliott Wave, ch. 6 (Basic Rules of Logic 6-4)",
+        "title": "Expanding triangle is confirmed by non-confirmation: wave E is not fully retraced within wave-e time",
+    },
+    "NEELY_CH10_TERMINAL_CONFIRMATION": {
+        "kind": "rule",
+        "source": "Neely, Mastering Elliott Wave, ch. 10 (Advanced Logic Rules, Terminal)",
+        "title": "The whole terminal impulse must be retraced to its start within 50% of its formation time",
+    },
+    "NEELY_CH6_COMPLEX_TERMINAL_CONFIRMATION": {
+        "kind": "rule",
+        "source": "Neely, Mastering Elliott Wave, ch. 6 (Requirements for Pattern Confirmation)",
+        "title": "A complex correction is confirmed only by confirming the standard correction that terminates it",
+    },
+    "ADAPTATION_CONFIRMATION_BAR_CLOSE": {
+        "kind": "adaptation",
+        "source": "VahaWave working assumption",
+        "title": "Post-constructive confirmation stages are judged on closed-bar closes after the final pivot",
+    },
+    "ADAPTATION_STAGE_DEADLINE_STRICT": {
+        "kind": "adaptation",
+        "source": "VahaWave working assumption",
+        "title": "Triangle stage-2 deadline uses strict less-than 50% of triangle duration on the closed-bar clock",
     },
     "ELLIOTT_W2_NO_BREAK": {
         "kind": "rule",
@@ -969,6 +1009,18 @@ def wave_parameters(
         add_check(n_checks, "NEELY_CH3_NEUTRALITY", "na", "Нейтральность", f"мало точек: {len(points)}")
         rule_ids.add("NEELY_CH3_NEUTRALITY")
 
+    # ------------------------- Нили: пост-конструктивное подтверждение (MEW гл. 6, 10) -------------------------
+    confirmation = evaluate_confirmation(candidate, [leg for leg, _ in chosen], bars, bar_span)
+    add_check(
+        n_checks,
+        confirmation["ruleId"],
+        confirmation["status"],
+        "Подтверждение после паттерна",
+        confirmation["detail"],
+    )
+    for rule_id in confirmation.get("adaptationIds", []):
+        rule_ids.add(rule_id)
+
     # ------------------------- QOW-экраны как перекрёстная проверка -------------------------
     qow_models = _qow_screen(legs)
 
@@ -1006,6 +1058,12 @@ def wave_parameters(
             "proportion": proportion,
             "channeling": channeling,
             "neutrality": neutrality,
+            "confirmation": {
+                "status": confirmation["status"],
+                "stage": confirmation["stage"],
+                "ruleId": confirmation["ruleId"],
+                "detail": confirmation["detail"],
+            },
             "qow": {"models": qow_models},
             "checks": n_checks,
         },

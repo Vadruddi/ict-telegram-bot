@@ -16,8 +16,9 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from wave_chart import Monowave, WaveChart, from_log2, to_log2
 
@@ -85,6 +86,292 @@ def check_similarity_and_balance(w1: Monowave, w2: Monowave) -> bool:
     t_ratio = min(w1.time_units, w2.time_units) / max(w1.time_units, w2.time_units, 1)
     c_ratio = min(w1.complexity, w2.complexity) / max(w1.complexity, w2.complexity, 1)
     return (p_ratio >= 0.31 or t_ratio >= 0.31) and c_ratio >= 0.22
+
+
+# =====================================================================
+# ПОСТ-КОНСТРУКТИВНОЕ ПОДТВЕРЖДЕНИЕ ПО ЗАКРЫТЫМ СВЕЧАМ (MEW ГЛ. 6, 10)
+# =====================================================================
+
+_CONFIRM_KIND = {
+    "IMPULSE": 5,
+    "TERMINAL": 5,
+    "ZIGZAG": 3,
+    "FLAT": 3,
+    "TRIANGLE": 5,
+    "COMBINATION": 3,
+    "DIAMETRIC": 7,
+    "SYMMETRICAL": 9,
+}
+_CONFIRM_RULES = {
+    "IMPULSE": "NEELY_CH6_IMPULSE_CONFIRMATION",
+    "ZIGZAG": "NEELY_CH6_CORRECTION_CONFIRMATION",
+    "FLAT": "NEELY_CH6_CORRECTION_CONFIRMATION",
+    "TRIANGLE": "NEELY_CH6_TRIANGLE_CONFIRMATION",
+    "TERMINAL": "NEELY_CH10_TERMINAL_CONFIRMATION",
+    "COMBINATION": "NEELY_CH6_COMPLEX_TERMINAL_CONFIRMATION",
+    "DIAMETRIC": "NEELY_CH6_COMPLEX_TERMINAL_CONFIRMATION",
+    "SYMMETRICAL": "NEELY_CH6_COMPLEX_TERMINAL_CONFIRMATION",
+}
+
+
+def pattern_kind(candidate: Any) -> Optional[str]:
+    """Семейство паттерна по коду кандидата (совместимо с PatternMatch и тестовыми заглушками)."""
+    raw = str(getattr(candidate, "code", "") or getattr(candidate, "pattern", "") or "").upper()
+    if "DIAMETRIC" in raw:
+        return "DIAMETRIC"
+    if "SYMMETRICAL" in raw:
+        return "SYMMETRICAL"
+    if "COMBINATION" in raw or raw.startswith("WX"):
+        return "COMBINATION"
+    if "TRIANGLE" in raw:
+        return "TRIANGLE"
+    if raw.startswith("IMPULSE"):
+        return "IMPULSE"
+    if "TERMINAL" in raw or "DIAGONAL" in raw:
+        return "TERMINAL"
+    if "ZIGZAG" in raw or raw.startswith("ABC"):
+        return "ZIGZAG"
+    if "FLAT" in raw:
+        return "FLAT"
+    return None
+
+
+def _triangle_kind(candidate: Any) -> Optional[str]:
+    text = " ".join(
+        str(getattr(candidate, attr, "") or "") for attr in ("name_ru", "subtype", "code", "pattern")
+    ).lower()
+    if "expanding" in text or "расшир" in text:
+        return "expanding"
+    if "neutral" in text or "нейтрал" in text:
+        return "neutral"
+    if "contracting" in text or "сжима" in text:
+        return "contracting"
+    return None
+
+
+def _line_value(ts1: float, p1: float, ts2: float, p2: float, at: float) -> float:
+    if ts2 == ts1:
+        return p2
+    return p1 + (p2 - p1) * (at - ts1) / (ts2 - ts1)
+
+
+def _post_bars(bars: Optional[Sequence[Any]], end_ts: float, period_sec: int) -> List[Tuple[int, float]]:
+    """Закрытые свечи после финального пивота: (время закрытия, close)."""
+    out: List[Tuple[int, float]] = []
+    if not bars or period_sec <= 0:
+        return out
+    for bar in bars:
+        ts = getattr(bar, "timestamp", None)
+        close = getattr(bar, "close", None)
+        if ts is None or close is None or not math.isfinite(float(close)):
+            continue
+        at = int(ts) + int(period_sec)
+        if at <= end_ts:
+            continue
+        out.append((at, float(close)))
+    out.sort(key=lambda item: item[0])
+    return out
+
+
+def _two_stage(
+    post: List[Tuple[int, float]],
+    end_ts: float,
+    deadline1: float,
+    deadline2: float,
+    first: Callable[[float, int], bool],
+    second: Callable[[float, int], bool],
+    strict2: bool = False,
+) -> Tuple[int, str, Optional[int], Optional[int]]:
+    """Последовательные стадии 1 -> 2 в пределах дедлайнов от конца паттерна."""
+    stage = 0
+    s1_at: Optional[int] = None
+    s2_at: Optional[int] = None
+    if not post:
+        return 0, "na", None, None
+    for at, close in post:
+        elapsed = at - end_ts
+        second_ok_time = elapsed < deadline2 if strict2 else elapsed <= deadline2
+        if stage == 0 and elapsed <= deadline1 and first(close, at):
+            stage = 1
+            s1_at = at
+        if stage == 1 and second_ok_time and second(close, at):
+            return 2, "pass", s1_at, at
+        if stage == 0 and elapsed > deadline1:
+            return 0, "fail", None, None
+        if stage == 1 and (elapsed >= deadline2 if strict2 else elapsed > deadline2):
+            return 1, "fail", s1_at, None
+    return stage, "watch", s1_at, None
+
+
+def evaluate_confirmation(
+    candidate: Any,
+    legs: Sequence[Monowave],
+    bars: Optional[Sequence[Any]],
+    period_sec: int,
+) -> Dict[str, Any]:
+    """
+    Пост-конструктивное подтверждение (Type 1 по MEW гл. 6 и 10) на закрытых свечах
+    после финального пивота паттерна. Возвращает status (pass/watch/fail/na),
+    stage (0/1/2), direction (expected_next_dir при подтверждении стадии 1+), ruleId,
+    detail и adaptationIds.
+    """
+    kind = pattern_kind(candidate)
+    base_rule = _CONFIRM_RULES.get(kind or "", "NEELY_CH6_CORRECTION_CONFIRMATION")
+    result: Dict[str, Any] = {
+        "status": "na",
+        "stage": 0,
+        "direction": 0,
+        "ruleId": base_rule,
+        "detail": "",
+        "adaptationIds": ["ADAPTATION_CONFIRMATION_BAR_CLOSE"],
+    }
+    needed = _CONFIRM_KIND.get(kind or "")
+    if not needed or len(legs) < needed or not period_sec:
+        result["detail"] = "недостаточно данных для проверки подтверждения"
+        return result
+
+    pat = list(legs[-needed:])
+    end_ts = pat[-1].end_ts
+    post = _post_bars(bars, end_ts, int(period_sec))
+    if kind == "TRIANGLE":
+        tri_kind = _triangle_kind(candidate)
+        if tri_kind == "expanding":
+            result["ruleId"] = "NEELY_CH6_EXPANDING_NON_CONFIRMATION"
+        elif tri_kind == "neutral":
+            result["detail"] = "для нейтрального треугольника правило подтверждения MEW не определено"
+            return result
+        elif tri_kind != "contracting":
+            result["detail"] = "категория треугольника не определена"
+            return result
+
+    if kind in ("COMBINATION", "DIAMETRIC", "SYMMETRICAL"):
+        result["detail"] = "сложная коррекция подтверждается терминальной стандартной коррекцией; подразметка не выделена"
+        return result
+
+    if not post:
+        result["detail"] = "нет закрытых свечей после паттерна"
+        return result
+
+    reversal = -pat[-1].direction
+    result["direction"] = reversal
+    detail = ""
+    status = "na"
+    stage = 0
+
+    if kind == "IMPULSE":
+        line = lambda at: _line_value(pat[1].end_ts, pat[1].end_price, pat[3].end_ts, pat[3].end_price, at)
+        w5 = pat[4]
+        dur = max(1.0, float(w5.end_ts - w5.start_ts))
+        stage, status, s1, s2 = _two_stage(
+            post,
+            end_ts,
+            dur,
+            dur,
+            lambda c, at: reversal * (c - line(at)) > 0,
+            lambda c, at: reversal * (c - w5.start_price) >= 0,
+        )
+        detail = (
+            "стадия 2: пробой линии 2–4 и полный ретрейсмент волны 5 в срок ≤ t(5)"
+            if stage == 2
+            else "стадия 1: линия 2–4 пробита в срок ≤ t(5); ждём ретрейсмент волны 5"
+            if stage == 1
+            else "дедлайн t(5) истёк без подтверждения"
+            if status == "fail"
+            else "ожидание пробоя линии 2–4 (срок t(5) ещё не истёк)"
+        )
+    elif kind in ("ZIGZAG", "FLAT"):
+        line = lambda at: _line_value(pat[0].start_ts, pat[0].start_price, pat[1].end_ts, pat[1].end_price, at)
+        c_leg = pat[2]
+        dur = max(1.0, float(c_leg.end_ts - c_leg.start_ts))
+        broke = lambda c, at: reversal * (c - line(at)) > 0
+        retraced = lambda c, at: reversal * (c - c_leg.start_price) >= 0
+        line_first = pat[1].abs_log2 < pat[0].abs_log2
+        first, second = (broke, retraced) if line_first else (retraced, broke)
+        stage, status, s1, s2 = _two_stage(post, end_ts, dur, dur, first, second)
+        order_txt = "пробой 0–B → ретрейсмент C" if line_first else "ретрейсмент C → пробой 0–B"
+        detail = (
+            f"стадия 2: {order_txt} в срок ≤ t(C)"
+            if stage == 2
+            else f"стадия 1 ({order_txt.split(' → ')[0]}) в срок ≤ t(C); ждём вторую стадию"
+            if stage == 1
+            else "дедлайн t(C) истёк без подтверждения"
+            if status == "fail"
+            else f"ожидание стадии 1 ({order_txt.split(' → ')[0]}), срок t(C) ещё не истёк"
+        )
+    elif kind == "TRIANGLE":
+        if tri_kind == "expanding":
+            e_leg = pat[4]
+            dur = max(1.0, float(e_leg.end_ts - e_leg.start_ts))
+            refuted = False
+            decided = False
+            for at, close in post:
+                elapsed = at - end_ts
+                if elapsed <= dur and reversal * (close - e_leg.start_price) >= 0:
+                    refuted = True
+                    break
+                if elapsed > dur:
+                    decided = True
+                    break
+            if refuted:
+                status, stage = "fail", 0
+                detail = "non-confirmation нарушено: волна E полностью ретестирована за время ≤ t(E)"
+            elif decided:
+                status, stage = "pass", 2
+                detail = "non-confirmation: волна E не ретестирована полностью за время t(E)"
+            else:
+                status, stage = "watch", 0
+                detail = "ожидание non-confirmation (время t(E) ещё не истекло)"
+        else:
+            line = lambda at: _line_value(pat[1].end_ts, pat[1].end_price, pat[3].end_ts, pat[3].end_price, at)
+            e_leg = pat[4]
+            e_dur = max(1.0, float(e_leg.end_ts - e_leg.start_ts))
+            tri_dur = max(1.0, float(pat[-1].end_ts - pat[0].start_ts))
+            prices = [pat[0].start_price] + [leg.end_price for leg in pat]
+            extreme = max(prices) if reversal > 0 else min(prices)
+            result["adaptationIds"].append("ADAPTATION_STAGE_DEADLINE_STRICT")
+            stage, status, s1, s2 = _two_stage(
+                post,
+                end_ts,
+                e_dur,
+                0.5 * tri_dur,
+                lambda c, at: reversal * (c - line(at)) > 0,
+                lambda c, at: reversal * (c - extreme) > 0,
+                strict2=True,
+            )
+            detail = (
+                "стадия 2: пробой B–D в срок ≤ t(E) и выброс за экстремум < 50% длительности треугольника"
+                if stage == 2
+                else "стадия 1: линия B–D пробита в срок ≤ t(E); ждём выброс за экстремум"
+                if stage == 1
+                else "дедлайн истёк без подтверждения треугольника"
+                if status == "fail"
+                else "ожидание пробоя линии B–D (срок t(E) ещё не истёк)"
+            )
+    elif kind == "TERMINAL":
+        start_price = pat[0].start_price
+        formation = max(1.0, float(end_ts - pat[0].start_ts))
+        deadline = 0.5 * formation
+        status = "watch"
+        for at, close in post:
+            elapsed = at - end_ts
+            if reversal * (close - start_price) >= 0 and elapsed <= deadline:
+                status, stage = "pass", 1
+                break
+            if elapsed > deadline:
+                status, stage = "fail", 0
+                break
+        detail = (
+            "полный ретрейсмент терминала к началу за ≤ 50% времени формирования"
+            if status == "pass"
+            else "50% времени формирования истекли без полного ретрейсмента терминала"
+            if status == "fail"
+            else "ожидание полного ретрейсмента терминала к началу"
+        )
+
+    result.update(status=status, stage=stage, detail=detail)
+    if stage == 0:
+        result["direction"] = 0
+    return result
 
 
 # =====================================================================
@@ -566,20 +853,23 @@ def _check_symmetrical_9(legs: List[Monowave]) -> List[PatternMatch]:
 def _detect_type1_and_type2_confirmations(
     swings: List[Monowave],
     monos: List[Monowave],
+    chart: Optional[WaveChart] = None,
+    bars: Optional[Sequence[Any]] = None,
 ) -> Tuple[int, str, int, str]:
     """
     Проверяет:
-    - Type 1 Confirmation (Глава 6 MEW): предыдущий завершённый паттерн только что пробил свою
-      линию 2-4 / 0-B / B-D новой волной БЫСТРЕЕ (за меньшее число time_units), чем строилась финальная нога!
+    - Type 1 Confirmation (MEW гл. 6, 10): двухстадийное подтверждение предыдущего паттерна
+      по закрытым свечам после его финального пивота (импульс, плоскость/зигзаг, треугольник,
+      терминал). Без свечей используется прежняя проверка по свингу.
     - Type 2 Confirmation (QOW 1109): последняя волна превысила крупнейший контртрендовый откат (yardstick)
       предшествующей коррекционной структуры одновременно ПО ЦЕНЕ и ПО СКОРОСТИ!
     """
     t1_dir, t1_note = 0, ""
     t2_dir, t2_note = 0, ""
     t1_is_expanding = False
+    period_sec = int(getattr(chart, "period_sec", 0) or 0) if chart is not None else 0
 
     if len(swings) >= 6:
-        # Проверяем, не завершился ли паттерн на предпоследнем свинге swings[:-1], а текущий swings[-1] пробивает его линию!
         prev_swings = swings[:-1]
         cur_leg = swings[-1]
         prev_candidates = (
@@ -591,6 +881,20 @@ def _detect_type1_and_type2_confirmations(
         )
         prev_candidates.sort(key=lambda m: m.score, reverse=True)
         for cand in prev_candidates:
+            t1_is_expanding = "Expanding" in cand.name_ru or "Expanding" in cand.subtype
+            kind = pattern_kind(cand)
+            if bars and period_sec and kind:
+                needed = _CONFIRM_KIND.get(kind, 0)
+                if not needed or len(prev_swings) < needed:
+                    continue
+                res = evaluate_confirmation(cand, prev_swings[-needed:], bars, period_sec)
+                if res["status"] in ("pass", "watch") and res["stage"] >= 1:
+                    t1_dir = res["direction"] or cand.expected_next_dir
+                    stage_txt = "Стадия 2" if res["status"] == "pass" else "Стадия 1"
+                    t1_note = f"Type 1 ({stage_txt}): «{cand.name_ru}» — {res['detail']}."
+                    break
+                continue
+            # Фолбэк без свечей: прежняя проверка по текущему свингу.
             if cand.confirmation_line and cur_leg.direction == cand.expected_next_dir:
                 final_prior_leg = prev_swings[-1]
                 line_val = cand.confirmation_line.price_at(cur_leg.end_unit)
@@ -600,7 +904,6 @@ def _detect_type1_and_type2_confirmations(
                 if broke_line and cur_leg.time_units <= final_prior_leg.time_units:
                     stage2 = cur_leg.abs_log2 >= 0.98 * final_prior_leg.abs_log2
                     t1_dir = cur_leg.direction
-                    t1_is_expanding = "Expanding" in cand.name_ru or "Expanding" in cand.subtype
                     stage_txt = "Стадия 2 (100% перекрытие финальной волны!)" if stage2 else "Стадия 1 (быстрый пробой трендовой линии)"
                     t1_note = f"Type 1 ({stage_txt}): подтверждено завершение «{cand.name_ru}» пробоем линии {cand.confirmation_line.name}."
                     break
@@ -627,7 +930,11 @@ def _detect_type1_and_type2_confirmations(
     return t1_dir, t1_note, t2_dir, t2_note
 
 
-def analyze_neowave(chart: WaveChart, tick_size: float = 0.01) -> NEoWaveReport:
+def analyze_neowave(
+    chart: WaveChart,
+    tick_size: float = 0.01,
+    bars: Optional[Sequence[Any]] = None,
+) -> NEoWaveReport:
     """Полный анализ одного WaveChart по системе NEoWave Гленна Нили."""
     monos = chart.monowaves
     swings = chart.swings
@@ -680,7 +987,7 @@ def analyze_neowave(chart: WaveChart, tick_size: float = 0.01) -> NEoWaveReport:
     candidates.extend(_check_zigzag_or_flat_3(swings))
     candidates.sort(key=lambda m: m.score, reverse=True)
 
-    t1_dir, t1_note, t2_dir, t2_note = _detect_type1_and_type2_confirmations(swings, monos)
+    t1_dir, t1_note, t2_dir, t2_note = _detect_type1_and_type2_confirmations(swings, monos, chart, bars)
 
     # Проверка алгоритма QOW #108 для 5th Extension (уровень разворота по крупнейшему внутреннему откату + 1 тик)
     fifth_rev_level: Optional[float] = None

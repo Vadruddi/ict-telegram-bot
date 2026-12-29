@@ -1116,10 +1116,10 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
     chart_h1 = build_wave_chart(bars_h1, "H1", 3600, sub_bars=data.bars_m5, target_monowaves=44)
     chart_m15 = build_wave_chart(bars_m15, "M15", 900, sub_bars=data.bars_m1, target_monowaves=44)
 
-    neo_d1 = analyze_neowave(chart_d1, tick_size=tick)
-    neo_288m = analyze_neowave(chart_288m, tick_size=tick)
-    neo_h1 = analyze_neowave(chart_h1, tick_size=tick)
-    neo_m15 = analyze_neowave(chart_m15, tick_size=tick)
+    neo_d1 = analyze_neowave(chart_d1, tick_size=tick, bars=bars_d1)
+    neo_288m = analyze_neowave(chart_288m, tick_size=tick, bars=bars_288m)
+    neo_h1 = analyze_neowave(chart_h1, tick_size=tick, bars=bars_h1)
+    neo_m15 = analyze_neowave(chart_m15, tick_size=tick, bars=bars_m15)
 
     # Единые параметры Эллиотта + Нили по выбранной разметке каждого ТФ (только закрытые свечи).
     wave_params_by_tf = {

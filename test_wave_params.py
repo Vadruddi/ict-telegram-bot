@@ -4,6 +4,7 @@ import unittest
 from types import SimpleNamespace as N
 
 import wave_params as wp
+from neowave_engine import evaluate_confirmation
 from wave_chart import Monowave, WaveChart
 
 BASE = 1767225600  # 2026-01-01 UTC
@@ -57,9 +58,20 @@ def _case(pattern, anchors, labels):
         code=pattern,
         pattern=pattern,
         subtype="",
-        labels=[(anchors[i + 1][0], anchors[i + 1][1], labels[i]) for i in range(len(legs))],
+        labels=[(anchors[i + 1][0], anchors[i + 1][1], labels[i]) for i in range(len(labels))],
     )
     return wp.wave_parameters(candidate, chart, _bars(anchors))
+
+
+def _legs(anchors):
+    return [_monowave(i, anchors[i][0], anchors[i][1], anchors[i + 1][0], anchors[i + 1][1]) for i in range(len(anchors) - 1)]
+
+
+def _post(unit_closes):
+    return [
+        N(timestamp=BASE + unit * PERIOD, open=close, high=close + 0.01, low=close - 0.01, close=close, volume=1)
+        for unit, close in unit_closes
+    ]
 
 
 def _status(params, system, rule_id):
@@ -178,6 +190,85 @@ class WaveParamsTests(unittest.TestCase):
         self.assertIsNone(wp.wave_parameters(None, None))
         self.assertEqual(wp.format_wave_params_html(None), "")
         self.assertEqual(wp.wave_params_summary(None), "")
+
+    def test_impulse_confirmation_two_stages_within_wave5_time(self):
+        legs = _legs([(0, 100), (10, 120), (20, 114), (30, 141), (40, 131), (50, 142)])
+        cand = N(code="IMPULSE", pattern="IMPULSE")
+        res = evaluate_confirmation(cand, legs, _post([(50, 138)]), PERIOD)
+        self.assertEqual((res["status"], res["stage"], res["direction"]), ("watch", 1, -1))
+        res = evaluate_confirmation(cand, legs, _post([(50, 138), (55, 130)]), PERIOD)
+        self.assertEqual((res["status"], res["stage"]), ("pass", 2))
+        self.assertEqual(res["ruleId"], "NEELY_CH6_IMPULSE_CONFIRMATION")
+        res = evaluate_confirmation(cand, legs, _post([(62, 130)]), PERIOD)
+        self.assertEqual((res["status"], res["stage"]), ("fail", 0))
+
+    def test_correction_confirmation_order_follows_b_vs_a(self):
+        # B shorter than A -> 0-B line break first, then full retracement of C.
+        zig = _legs([(0, 100), (10, 90), (20, 93), (40, 80)])
+        cand = N(code="ZIGZAG", pattern="ZIGZAG")
+        res = evaluate_confirmation(cand, zig, _post([(40, 89)]), PERIOD)
+        self.assertEqual((res["status"], res["stage"], res["direction"]), ("watch", 1, 1))
+        res = evaluate_confirmation(cand, zig, _post([(40, 89), (42, 94)]), PERIOD)
+        self.assertEqual((res["status"], res["stage"]), ("pass", 2))
+        self.assertEqual(res["ruleId"], "NEELY_CH6_CORRECTION_CONFIRMATION")
+        res = evaluate_confirmation(cand, zig, _post([(60, 89)]), PERIOD)
+        self.assertEqual(res["status"], "fail")
+        # B longer than A -> wave C is retraced first, then the 0-B line breaks.
+        flat = _legs([(0, 100), (10, 90), (20, 102), (40, 88)])
+        cand = N(code="FLAT", pattern="FLAT")
+        res = evaluate_confirmation(cand, flat, _post([(40, 103)]), PERIOD)
+        self.assertEqual((res["status"], res["stage"]), ("watch", 1))
+        res = evaluate_confirmation(cand, flat, _post([(40, 103), (42, 105)]), PERIOD)
+        self.assertEqual((res["status"], res["stage"]), ("pass", 2))
+
+    def test_contracting_triangle_bd_break_then_thrust_before_half_duration(self):
+        tri = _legs([(0, 100), (10, 120), (20, 90), (30, 115), (40, 95), (50, 110)])
+        cand = N(code="TRIANGLE_CONTRACTING", pattern="TRIANGLE_CONTRACTING")
+        res = evaluate_confirmation(cand, tri, _post([(50, 97)]), PERIOD)
+        self.assertEqual((res["status"], res["stage"]), ("watch", 1))
+        res = evaluate_confirmation(cand, tri, _post([(50, 97), (60, 89)]), PERIOD)
+        self.assertEqual((res["status"], res["stage"], res["direction"]), ("pass", 2, -1))
+        self.assertEqual(res["ruleId"], "NEELY_CH6_TRIANGLE_CONFIRMATION")
+        self.assertIn("ADAPTATION_STAGE_DEADLINE_STRICT", res["adaptationIds"])
+        # Thrust arrives at/after 50% of triangle duration (25 units) -> deadline missed.
+        res = evaluate_confirmation(cand, tri, _post([(50, 97), (75, 89)]), PERIOD)
+        self.assertEqual((res["status"], res["stage"]), ("fail", 1))
+        # Wave-e deadline (10 units) missed before the B-D break.
+        res = evaluate_confirmation(cand, tri, _post([(62, 97)]), PERIOD)
+        self.assertEqual((res["status"], res["stage"]), ("fail", 0))
+
+    def test_expanding_triangle_confirmed_by_non_confirmation(self):
+        tri = _legs([(0, 100), (10, 110), (20, 105), (30, 125), (40, 100), (50, 130)])
+        cand = N(code="TRIANGLE_EXPANDING", pattern="TRIANGLE_EXPANDING")
+        res = evaluate_confirmation(cand, tri, _post([(50, 120), (60, 120)]), PERIOD)
+        self.assertEqual((res["status"], res["stage"]), ("pass", 2))
+        self.assertEqual(res["ruleId"], "NEELY_CH6_EXPANDING_NON_CONFIRMATION")
+        res = evaluate_confirmation(cand, tri, _post([(55, 99)]), PERIOD)
+        self.assertEqual((res["status"], res["stage"]), ("fail", 0))
+
+    def test_terminal_confirmation_retraces_whole_pattern_within_half_time(self):
+        term = _legs([(0, 100), (10, 110), (20, 104), (30, 112), (40, 107), (50, 115)])
+        cand = N(code="TERMINAL", pattern="TERMINAL")
+        res = evaluate_confirmation(cand, term, _post([(55, 101)]), PERIOD)
+        self.assertEqual((res["status"], res["stage"]), ("watch", 0))
+        res = evaluate_confirmation(cand, term, _post([(50, 101), (60, 100)]), PERIOD)
+        self.assertEqual((res["status"], res["stage"], res["direction"]), ("pass", 1, -1))
+        self.assertEqual(res["ruleId"], "NEELY_CH10_TERMINAL_CONFIRMATION")
+        res = evaluate_confirmation(cand, term, _post([(76, 99)]), PERIOD)
+        self.assertEqual(res["status"], "fail")
+
+    def test_complex_correction_confirmation_left_unmodelled(self):
+        legs = _legs([(0, 100), (10, 80), (20, 90), (30, 70)])
+        res = evaluate_confirmation(N(code="WXY_DOWN", pattern="WXY_DOWN"), legs, _post([(35, 75)]), PERIOD)
+        self.assertEqual((res["status"], res["ruleId"]), ("na", "NEELY_CH6_COMPLEX_TERMINAL_CONFIRMATION"))
+
+    def test_wave_params_puts_confirmation_check_on_closed_post_bars(self):
+        params = _case("ZIGZAG", [(0, 100), (10, 90), (20, 93), (40, 80), (42, 95)], ["A", "B", "C"])
+        self.assertEqual(_status(params, "n", "NEELY_CH6_CORRECTION_CONFIRMATION"), "pass")
+        self.assertEqual(params["neely"]["confirmation"]["stage"], 2)
+        self.assertIn("ADAPTATION_CONFIRMATION_BAR_CLOSE", params["ruleIds"])
+        for rule_id in params["ruleIds"]:
+            self.assertIn(rule_id, wp.WAVE_RULES)
 
     def test_analysis_attachment_picks_requested_timeframe(self):
         params_h1 = {"elliott": {"label": "импульс"}, "neely": {"group": "импульс (:5)"}}

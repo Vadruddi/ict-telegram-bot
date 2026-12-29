@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Конфигурация и хранилище настроек ICT Telegram Signal Bot (Золото XAUUSD + Биткоин BTC,
-с подключёнными котировками Серебра XAGUSD и Эфира ETH-USDT для расчёта SMT Divergence).
+Конфигурация и хранилище настроек волнового Telegram-бота Нили (Золото, Биткоин, Эфир).
 """
 
 from __future__ import annotations
@@ -42,8 +41,6 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "eth_spot_symbol": "ETH-USDT",
     "gold_broker_offset_usd": 0.0,
     "use_swissquote_spot_calibration": True,
-    # Чувствительность фильтра: "normal" (стандарт ICT) или "strict" (только A+ с Killzone / SMT / Unicorn)
-    "signal_sensitivity": "normal",
 }
 
 _LOCK = threading.RLock()

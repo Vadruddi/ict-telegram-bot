@@ -146,7 +146,6 @@ def _summary(trades: List[bt.SimTrade]) -> Dict[str, object]:
 def run_frame(days: int, sens: str, data: Dict[str, List[Bar]]) -> Dict[str, object]:
     tmp_settings = pathlib.Path(tempfile.gettempdir()) / f"ict_backtest_{os.getpid()}_settings.json"
     config.SETTINGS_PATH = tmp_settings
-    config.save_settings({"signal_sensitivity": sens})
 
     g_m15, b_m15 = data["g_m15"], data["b_m15"]
     out: Dict[str, object] = {

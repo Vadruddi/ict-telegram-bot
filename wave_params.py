@@ -135,6 +135,31 @@ WAVE_RULES: Dict[str, Dict[str, str]] = {
         "source": "VahaWave working assumption",
         "title": "Triangle stage-2 deadline uses strict less-than 50% of triangle duration on the closed-bar clock",
     },
+    "ADAPTATION_SIGNAL_CONFIRMATION_ENTRY": {
+        "kind": "adaptation",
+        "source": "VahaWave working assumption",
+        "title": "Trading signal requires post-constructive Neely ch.6/10 confirmation stage 1+ on closed bars",
+    },
+    "ADAPTATION_SIGNAL_TF_PRIORITY": {
+        "kind": "adaptation",
+        "source": "VahaWave working assumption",
+        "title": "Completed confirmation outranks in-progress; ties resolve M15 -> H1 -> 288m -> D1",
+    },
+    "ADAPTATION_ENTRY_NEAR_CLOSE": {
+        "kind": "adaptation",
+        "source": "VahaWave working assumption",
+        "title": "Entry uses live price when within 0.45 ATR(M15) of the closed M15 close, otherwise the close",
+    },
+    "ADAPTATION_STOP_PATTERN_EXTREME": {
+        "kind": "adaptation",
+        "source": "VahaWave working assumption",
+        "title": "Stop is placed 0.15 ATR(M15) beyond the pattern invalidation extreme (minimum two ticks)",
+    },
+    "ADAPTATION_TARGET_R_MULTIPLES": {
+        "kind": "adaptation",
+        "source": "VahaWave working assumption",
+        "title": "Targets are fixed at 1R, 2R and 3R from entry",
+    },
     "ELLIOTT_W2_NO_BREAK": {
         "kind": "rule",
         "source": "Elliott Wave Principle (Frost & Prechter); Neely, Mastering Elliott Wave, ch. 5",
@@ -1067,8 +1092,10 @@ def wave_parameters(
             "confirmation": {
                 "status": confirmation["status"],
                 "stage": confirmation["stage"],
+                "direction": confirmation["direction"],
                 "ruleId": confirmation["ruleId"],
                 "detail": confirmation["detail"],
+                "adaptationIds": confirmation.get("adaptationIds", []),
             },
             "qow": {"models": qow_models},
             "checks": n_checks,

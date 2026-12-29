@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-Точка входа ICT Telegram Signal Bot (Золото + Биткоин, с SMT по Серебру и Эфиру).
+Точка входа волнового Telegram-бота Нили (Золото, Биткоин, Эфир).
 Поддерживает:
 - `--headless` — 24/7 облачный режим с /health для Render.com + UptimeRobot.
-- `--self-test` — живой тест всех 4 потоков (XAU, XAG, BTC, ETH), SMT, PD Arrays и PNG-графиков.
+- `--self-test` — живой тест волнового анализа и PNG-графиков.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import time
 from typing import Optional
 
 from bingx_trader import is_configured as bingx_is_configured, is_test_mode as bingx_is_test_mode
-from chart_renderer import render_ict_chart
+from chart_renderer import render_wave_chart
 from config import register_chat_id, update_setting
 from profit_protection import format_full_digest_html, get_active_trades
 from telegram_bot import ICTBotService
@@ -54,9 +54,6 @@ def _apply_cloud_env() -> None:
             update_setting("timezone_offset_hours", int(tz))
         except ValueError:
             pass
-    sens = os.environ.get("SIGNAL_SENSITIVITY", "").strip().lower()
-    if sens in ("normal", "waves_only", "strict"):
-        update_setting("signal_sensitivity", "waves_only" if sens in ("waves_only", "strict") else "normal")
     bx_lev = os.environ.get("BINGX_LEVERAGE", "").strip()
     if bx_lev.isdigit():
         update_setting("bingx_leverage", max(1, min(100, int(bx_lev))))
@@ -85,7 +82,7 @@ def _start_health_server(svc: ICTBotService, port: int) -> Optional[http.server.
             body = json.dumps(
                 {
                     "status": "ok",
-                    "engine": "Hybrid Wave + SMT + FVG",
+                    "engine": "Neely NEoWave + MEW ch.6/10 confirmations",
                     "bot_running": svc.is_running,
                     "bot_username": svc.bot_username,
                     "uptime_sec": int(time.time() - started),
@@ -93,9 +90,8 @@ def _start_health_server(svc: ICTBotService, port: int) -> Optional[http.server.
                     "bingx_configured": bingx_is_configured(),
                     "bingx_mode": "VST_DEMO" if bingx_is_test_mode() else "USDT_LIVE",
                     "xauusd_price": xau.data.last_price if xau else None,
-                    "xagusd_smt": xau.data.smt_last_price if xau else None,
                     "btcusdt_price": btc.data.last_price if btc else None,
-                    "ethusdt_price": eth.data.last_price if eth else (btc.data.smt_last_price if btc else None),
+                    "ethusdt_price": eth.data.last_price if eth else None,
                 },
                 ensure_ascii=False,
             ).encode("utf-8")
@@ -138,7 +134,7 @@ def run_headless() -> None:
         signal.signal(signal.SIGINT, _on_sig)
     except Exception:
         pass
-    print("Гибрид-бот работает в серверном режиме 24/7...", flush=True)
+    print("Волновой бот Нили работает в серверном режиме 24/7...", flush=True)
     try:
         while not stop_flag.is_set():
             time.sleep(1)
@@ -151,24 +147,22 @@ def run_headless() -> None:
 
 
 def run_self_test() -> None:
-    print("=== САМОПРОВЕРКА ГИБРИДА (SMT + FVG) ===", flush=True)
+    print("=== САМОПРОВЕРКА ВОЛНОВОГО БОТА НИЛИ (NEoWave) ===", flush=True)
     svc = ICTBotService()
     for asset in ("XAUUSD", "BTCUSDT", "ETHUSDT"):
         a = svc.run_single_asset_analysis(asset)
-        p_h1 = render_ict_chart(a, focus_tf="H1")
-        p_m15 = render_ict_chart(a, focus_tf="M15")
-        print(f"\n[{asset}] {a.data.display_name} = {a.data.last_price} | SMT {a.data.smt_display_name} = {a.data.smt_last_price}")
-        print(f"  Top-Down Вектор: {a.neely_top_down_label} | H1 Канал: {a.nrt_h1.river.environment_ru} ({a.nrt_h1.river.position_in_river_pct}%)")
-        print(f"  MOAT: {a.moat.state_ru}")
-        print(f"  SMT: {a.smt.details_ru} | FVG M15: {len(a.fvgs_m15)} | FVG H1: {len(a.fvgs_h1)}")
-        print(f"  Сигнал сейчас: {a.signal.model_name_ru if a.signal else a.watch_hint_ru}")
+        p_h1 = render_wave_chart(a, focus_tf="H1")
+        p_m15 = render_wave_chart(a, focus_tf="M15")
+        print(f"\n[{asset}] {a.data.display_name} = {a.data.last_price}")
+        print(f"  План: {a.watch_hint_ru}")
+        print(f"  Сигнал сейчас: {a.signal.model_name_ru if a.signal else 'нет'}")
         print(f"  PNG графики: {p_h1.name} ({p_h1.stat().st_size} б), {p_m15.name} ({p_m15.stat().st_size} б)")
         _ = format_full_digest_html(a)
-    print("\n=== ВСЕ МОДУЛИ ГИБРИДА ПРОШЛИ ПРОВЕРКУ БЕЗ ОШИБОК ===", flush=True)
+    print("\n=== ВСЕ МОДУЛИ ВОЛНОВОГО БОТА ПРОШЛИ ПРОВЕРКУ БЕЗ ОШИБОК ===", flush=True)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Hybrid Wave + SMT/FVG Telegram Signal Bot")
+    parser = argparse.ArgumentParser(description="Neely NEoWave Telegram Signal Bot")
     parser.add_argument("--headless", action="store_true", help="Серверный режим 24/7")
     parser.add_argument("--self-test", action="store_true", help="Живая самопроверка")
     args = parser.parse_args()

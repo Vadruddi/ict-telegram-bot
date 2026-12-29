@@ -188,15 +188,7 @@ def signal_body(method,sig,analysis):
                   f"Оценка: {sig.confidence_score}/100", f"Стратегия: {_markdown(setup)}",
                   "", "## Логика сигнала"])
     lines.extend("- "+_markdown(r) for r in sig.reasons_ru)
-    lines.extend("- "+_markdown(r) for r in getattr(sig,"ict_confirmations",[]))
-    sweep=getattr(analysis,"ict_sweeps_summary_ru",None)
-    if sweep: lines.append("- "+_markdown(sweep))
-    smt=getattr(analysis,"smt",None)
-    if smt: lines.append("- SMT: "+_markdown(smt.details_ru))
-    moat=getattr(analysis,"moat",None)
-    if moat: lines.append("- MOAT: "+_markdown(moat.state_ru))
-    trend=getattr(analysis,"neely_top_down_label",getattr(analysis,"top_down_summary_ru",""))
-    if trend: lines.append("- Top-Down: "+_markdown(trend))
+    lines.extend("- "+_markdown(r) for r in getattr(sig,"wave_confirmations",[]))
     lines.extend(["", "## Графики на момент сигнала", "Исходные свечи и разметка бота; графики исполнения фьючерса не подменяют спот. M5/M3: нет исходной волновой разметки."])
     return "\n\n".join(lines[:6])+"\n"+"\n".join(lines[6:])
 

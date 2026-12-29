@@ -313,8 +313,7 @@ def main() -> None:
     e_m15 = fetch_bingx_spot_paginated("ETH-USDT", "15m", 900, 900)
 
     out_report = {}
-    for sens in ("normal", "strict"):
-        update_setting("signal_sensitivity", sens)
+    for sens in ("neely",):
         print(f"\n=== РЕЖИМ ФИЛЬТРА ICT: {sens.upper()} ===", flush=True)
         for day_only, lbl in ((True, "daytime_8_23"), (False, "full_24_7")):
             gt = simulate_asset("XAUUSD", "Золото", "XAGUSD", "Серебро", g_d1, g_h4, g_h1, g_m15, g_m1, s_h1, s_m15, day_only)
@@ -339,7 +338,6 @@ def main() -> None:
                 "gold_trades": [asdict(t) for t in gt], "btc_trades": [asdict(t) for t in bt_list],
             }
 
-    update_setting("signal_sensitivity", "normal")
     (BASE_DIR / "backtest_7days_result.json").write_text(json.dumps(out_report, ensure_ascii=False, indent=2), encoding="utf-8")
     print("\nОтчёт сохранён в backtest_7days_result.json", flush=True)
 

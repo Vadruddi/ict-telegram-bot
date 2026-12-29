@@ -119,16 +119,8 @@ def capture_frames(analysis,sig):
                 pattern=report.primary_pattern
                 note=(str(getattr(pattern,"name_ru","Original bot pattern")) if pattern
                       else str(getattr(report,"phase_label_ru","No primary pattern")))
-        zones=[(z.created_ts,z.low,z.high,z.direction) for z in getattr(analysis,"fvgs_"+key,[])
-               if z.created_ts<=cutoff]
-        sweeps=[(s.level,s.direction) for s in getattr(analysis,"sweeps",[])
-                if s.timeframe==name]
-        sweep=getattr(analysis,"ict_sweeps",{}).get(name)
-        if sweep and sweep[0] and sweep[1] is not None:
-            sweeps.append((sweep[1],sweep[0]))
-        smt=getattr(analysis,"smt",None)
-        if smt and name in smt.timeframes:
-            note+=" | SMT: "+str(smt.details_ru)
+        zones=[]
+        sweeps=[]
         out.append(Frame(name,seconds,bars,segs,labels,zones,sweeps,note,structure))
     return out
 

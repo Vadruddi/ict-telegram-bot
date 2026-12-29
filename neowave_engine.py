@@ -1038,7 +1038,7 @@ def analyze_neowave(
         pos = (cur_p - recent_lo) / max(recent_hi - recent_lo, 1e-9)
         if 0.35 <= pos <= 0.65:
             phase = "MIDDLE_REVERSE_LOGIC"
-            phase_ru = "Средняя фаза (центр диапазона без завершённой фигуры — приоритет MOAT и защиты)"
+            phase_ru = "Средняя фаза (центр диапазона, завершённой фигуры нет)"
         else:
             phase = "GENERAL"
             phase_ru = "Общепредсказуемая фаза потока"

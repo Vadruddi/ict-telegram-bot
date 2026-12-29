@@ -276,6 +276,7 @@ class WaveParamsTests(unittest.TestCase):
         params = _case("ZIGZAG", [(0, 100), (10, 90), (20, 93), (40, 80), (42, 95)], ["A", "B", "C"])
         self.assertEqual(_status(params, "n", "NEELY_CH6_CORRECTION_CONFIRMATION"), "pass")
         self.assertEqual(params["neely"]["confirmation"]["stage"], 2)
+        self.assertEqual(params["neely"]["confirmation"]["direction"], 1)
         self.assertIn("ADAPTATION_CONFIRMATION_BAR_CLOSE", params["ruleIds"])
         for rule_id in params["ruleIds"]:
             self.assertIn(rule_id, wp.WAVE_RULES)

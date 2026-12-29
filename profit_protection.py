@@ -661,7 +661,7 @@ def format_statistics_html(tz_offset_hours: int = 3) -> str:
 
     if not rows:
         return (
-            "📊 <b>СТАТИСТИКА ГИБРИД-БОТА (SMT/FVG)</b>\n"
+            "📊 <b>СТАТИСТИКА БОТА (ВОЛНЫ НИЛИ)</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             f"<i>Закрытых сделок пока нет (в работе сейчас: {open_cnt}).</i>\n\n"
             "Как только первая сделка закроется по TP1/БУ, TP2, TP3 или стоп-лоссу, "
@@ -682,8 +682,8 @@ def format_statistics_html(tz_offset_hours: int = 3) -> str:
         sr = sum(float(r[7]) for r in sub)
         return f"  • {title}: <b>{w}+ / {l}−</b> (WR {100.0 * w / len(sub):.0f}%, <b>{sr:+.2f}R</b>)"
 
-    def _badge_line(is_trend: bool, title: str) -> str:
-        sub = [r for r in rows if ("тренд" in str(r[8])) == is_trend]
+    def _badge_line(confirmed: bool, title: str) -> str:
+        sub = [r for r in rows if ("подтвержд" in str(r[8])) == confirmed]
         if not sub:
             return f"  • {title}: пока нет закрытых"
         w = sum(1 for r in sub if float(r[7]) > 0)
@@ -711,7 +711,7 @@ def format_statistics_html(tz_offset_hours: int = 3) -> str:
         )
 
     return (
-        "📊 <b>СТАТИСТИКА ГИБРИД-БОТА (SMT/FVG)</b>\n"
+        "📊 <b>СТАТИСТИКА БОТА (ВОЛНЫ НИЛИ)</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         f"📈 <b>Всего закрыто:</b> <code>{len(rows)}</code>  (в работе: {open_cnt})\n"
         f"✅ <b>Плюсов:</b> <code>{len(wins)}</code>  |  🛑 <b>Минусов:</b> <code>{len(losses)}</code>\n"
@@ -721,9 +721,9 @@ def format_statistics_html(tz_offset_hours: int = 3) -> str:
         f"{_asset_line('XAUUSD', '🥇 Золото')}\n"
         f"{_asset_line('BTCUSDT', '₿ Биткоин')}\n"
         f"{_asset_line('ETHUSDT', '🔷 Эфир')}\n"
-        "<b>По Top-Down Вектору на входе:</b>\n"
-        f"{_badge_line(True, '🟢/🔴 По тренду')}\n"
-        f"{_badge_line(False, '🟡 На нейтральном (жёлтый)')}\n"
+        "<b>По подтверждению Нили на входе:</b>\n"
+        f"{_badge_line(True, '🟢 Подтверждён (стадия 2)')}\n"
+        f"{_badge_line(False, '🟡 Стадия 1 (наблюдение)')}\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         "<b>Последние закрытые сделки (до 10):</b>\n"
         + "\n".join(recent_lines)
@@ -738,8 +738,8 @@ def format_signal_message_html(sig: ICTTradeSignal, analysis: FullICTAnalysis) -
     asset = sig.asset
     emoji = "🟢" if sig.direction == 1 else "🔴"
     reasons_block = "\n".join(f"  • {html.escape(r)}" for r in sig.reasons_ru)
-    ict_block = "\n".join(f"  • {html.escape(c)}" for c in sig.ict_confirmations) if sig.ict_confirmations else "  • —"
-    neely_sync = "  <i>[✅ по тренду]</i>" if analysis.neely_top_down_dir == sig.direction else "  <i>[🟡 нейтральный фон]</i>"
+    confs = getattr(sig, "wave_confirmations", None) or []
+    conf_block = "\n".join(f"  • {html.escape(c)}" for c in confs) if confs else "  • —"
 
     act_ru = "КУПИТЬ" if sig.direction == 1 else "ПРОДАТЬ"
     r_str = f"{sig.risk_usd:.0f}" if abs(sig.risk_usd - round(sig.risk_usd)) < 0.005 else f"{sig.risk_usd:.2f}"
@@ -755,27 +755,17 @@ def format_signal_message_html(sig: ICTTradeSignal, analysis: FullICTAnalysis) -
     else:
         stop_line = f"🛑 <b>Стоп-лосс (спот):</b> <code>{_fmt_p(asset, sig.stop_loss)}</code>\n"
 
-    is_two_tp = getattr(sig, "tp_mode", 3) == 2 or abs(sig.tp3 - sig.tp2) < 1e-8
-    if is_two_tp:
-        tp_block = (
-            f"🛡 <b>TP1 (50% + Стоп в БУ):</b> <code>{_fmt_p(asset, sig.tp1)}</code>\n"
-            f"🏆 <b>TP2 (Финальные 50%):</b> <code>{_fmt_p(asset, sig.tp2)}</code>  <i>(R:R = {sig.rr_ratio}:1)</i>\n"
-        )
-    else:
-        tp_block = (
-            f"🛡 <b>TP1 (1/3 + Стоп в БУ):</b> <code>{_fmt_p(asset, sig.tp1)}</code>\n"
-            f"💰 <b>TP2 (1/3 + Стоп на TP1):</b> <code>{_fmt_p(asset, sig.tp2)}</code>\n"
-            f"🏆 <b>TP3 (Финальная 1/3):</b> <code>{_fmt_p(asset, sig.tp3)}</code>  <i>(R:R = {sig.rr_ratio}:1)</i>\n"
-        )
+    tp_block = (
+        f"🛡 <b>TP1 (1/3 + Стоп в БУ):</b> <code>{_fmt_p(asset, sig.tp1)}</code>\n"
+        f"💰 <b>TP2 (1/3 + Стоп на TP1):</b> <code>{_fmt_p(asset, sig.tp2)}</code>\n"
+        f"🏆 <b>TP3 (Финальная 1/3):</b> <code>{_fmt_p(asset, sig.tp3)}</code>  <i>(R:R = {sig.rr_ratio}:1)</i>\n"
+    )
 
     stop_basis = getattr(sig, "stop_basis_ru", "") or ""
-    reg_ru = getattr(sig, "regime_ru", "") or getattr(analysis, "regime_ru", "")
-    pd_ru = getattr(sig, "pd_zone_ru", "") or getattr(analysis, "pd_zone_ru", "")
-    meta_parts = [p for p in (f"Режим: {reg_ru}" if reg_ru else "", f"Зона: {pd_ru}" if pd_ru else "", f"Стоп: {stop_basis}" if stop_basis else "") if p]
-    meta_line = f"📐 <b>Контекст (M15):</b> {html.escape(' | '.join(meta_parts))}\n" if meta_parts else ""
+    meta_line = f"📐 <b>Стоп:</b> {html.escape(stop_basis)}\n" if stop_basis else ""
 
     return (
-        f"{emoji} <b>ГИБРИД-СИГНАЛ: {html.escape(sig.display_name)} — {sig.direction_str}</b>\n"
+        f"{emoji} <b>СИГНАЛ НИЛИ: {html.escape(sig.display_name)} — {sig.direction_str}</b>\n"
         f"<i>{html.escape(sig.model_name_ru)}</i>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"🎯 <b>Цена входа:</b> <code>{_fmt_p(asset, sig.entry_price)}</code>\n"
@@ -784,22 +774,18 @@ def format_signal_message_html(sig: ICTTradeSignal, analysis: FullICTAnalysis) -
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"{pos_header}\n"
         f"<code>{html.escape(sig.position_size_label)}</code>\n\n"
-        f"🧠 <b>Логика входа ({sig.confidence_score:.0f}/100):</b>\n"
+        f"🧠 <b>Логика входа (оценка {sig.confidence_score:.0f}/100):</b>\n"
         f"{reasons_block}\n\n"
-        f"⚡ <b>Фильтры (SMT / FVG):</b>\n"
-        f"{ict_block}\n\n"
+        f"⚡ <b>Подтверждение Нили:</b>\n"
+        f"{conf_block}\n\n"
         f"{meta_line}"
-        f"🧭 <b>Top-Down Вектор:</b> <b>{html.escape(analysis.neely_top_down_label)}</b>{neely_sync}\n"
-        f"📊 <b>Индекс MOAT:</b> {html.escape(analysis.moat.state_ru)}"
+        f"📊 <b>План сейчас:</b> {html.escape(analysis.watch_hint_ru)}"
     )
 
 
 def format_full_digest_html(analysis: FullICTAnalysis) -> str:
     d = analysis.data
     asset = d.asset
-    rv = analysis.nrt_h1.river
-    fvg_m15_txt = ", ".join(f"{'▲' if z.direction == 1 else '▼'} {_fmt_p(asset, z.low)}–{_fmt_p(asset, z.high)}" for z in analysis.fvgs_m15[-3:]) or "нет свежих FVG"
-    fvg_h1_txt = ", ".join(f"{'▲' if z.direction == 1 else '▼'} {_fmt_p(asset, z.low)}–{_fmt_p(asset, z.high)}" for z in analysis.fvgs_h1[-2:]) or "нет свежих FVG"
 
     fut_line = ""
     if d.futures_price is not None and d.futures_price > 0:
@@ -808,23 +794,36 @@ def format_full_digest_html(analysis: FullICTAnalysis) -> str:
         f_lbl = html.escape(d.futures_source_label or "фьючерс")
         fut_line = f"📈 <b>Цена ({f_lbl}):</b> <code>{_fmt_p(asset, d.futures_price)}</code>  <i>(разница со спотом: {diff_s})</i>\n"
 
+    tf_lines: List[str] = []
+    for tf in ("D1", "288m", "H1", "M15"):
+        neo = getattr(analysis, "neo_" + tf.lower(), None)
+        params = (getattr(analysis, "wave_params_by_tf", None) or {}).get(tf) or {}
+        if neo is None:
+            tf_lines.append(f"  • <b>{tf}:</b> нет данных")
+            continue
+        pat = neo.primary_pattern
+        conf = (params.get("neely") or {}).get("confirmation") or {}
+        if pat is not None:
+            conf_txt = f"{conf.get('status', 'na')}, стадия {int(conf.get('stage') or 0)}"
+            detail = str(conf.get("detail") or "")
+            tf_lines.append(
+                f"  • <b>{tf}:</b> {html.escape(str(pat.name_ru))}"
+                + (f" [{html.escape(str(pat.subtype))}]" if getattr(pat, "subtype", "") else "")
+                + f" · подтверждение: {html.escape(conf_txt)}"
+                + (f" — {html.escape(detail)}" if detail else "")
+            )
+        else:
+            tf_lines.append(f"  • <b>{tf}:</b> {html.escape(str(neo.phase_label_ru))}")
+
     return (
-        f"📊 <b>ГИБРИДНЫЙ РАЗБОР (SMT / FVG): {html.escape(d.display_name)}</b>\n"
+        f"📊 <b>ВОЛНОВОЙ РАЗБОР НИЛИ: {html.escape(d.display_name)}</b>\n"
         f"💵 <b>Цена:</b> <code>{_fmt_p(asset, d.last_price)}</code>  <i>({html.escape(d.source_label)})</i>\n"
         f"{fut_line}"
-        f"🧭 <b>Top-Down Вектор:</b> <b>{html.escape(analysis.neely_top_down_label)}</b>\n"
-        f"📐 <b>Режим рынка (H1):</b> <b>{html.escape(getattr(analysis, 'regime_ru', '—'))}</b>  |  <b>Зона:</b> {html.escape(getattr(analysis, 'pd_zone_ru', '—'))}\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"🌊 <b>Поток канала (H1) + MOAT:</b>\n"
-        f"  • <b>Среда:</b> {html.escape(rv.environment_ru)} (<b>{rv.position_in_river_pct:.0f}%</b> русла, Speed {rv.river_speed_pct:.0f}%)\n"
-        f"  • <b>Берега H1:</b> Юг <code>{_fmt_p(asset, rv.south_bank)}</code> | Центр <code>{_fmt_p(asset, rv.center_line)}</code> | Север <code>{_fmt_p(asset, rv.north_bank)}</code>\n"
-        f"  • <b>Кто у руля:</b> {html.escape(analysis.nrt_h1.dominant_group_ru)}\n"
-        f"  • <b>Индекс MOAT:</b> {html.escape(analysis.moat.state_ru)}\n"
+        f"🌊 <b>Паттерны и подтверждение (MEW гл. 6/10):</b>\n"
+        + "\n".join(tf_lines)
+        + "\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"⚡ <b>Фильтры (SMT + Имбалансы FVG):</b>\n"
-        f"  • <b>SMT ({html.escape(d.smt_display_name)} = {d.smt_last_price}):</b> {html.escape(analysis.smt.details_ru)}\n"
-        f"  • <b>FVG M15:</b> {html.escape(fvg_m15_txt)}\n"
-        f"  • <b>FVG H1:</b> {html.escape(fvg_h1_txt)}\n\n"
         f"🎯 <b>План сейчас:</b>\n"
         f"{html.escape(analysis.watch_hint_ru)}"
     )

@@ -51,6 +51,9 @@ class ICTTradeSignal:
     neely_badge: str = "🟡 стадия 1"
     wave_confirmations: List[str] = field(default_factory=list)
     futures_stop_loss: Optional[float] = None
+    futures_tp1: Optional[float] = None
+    futures_tp2: Optional[float] = None
+    futures_tp3: Optional[float] = None
     futures_basis: Optional[float] = None
     futures_source_label: str = ""
     tp_mode: int = 3
@@ -235,12 +238,18 @@ def _build_neely_signal(
     risk_usd, pos_lbl = _format_position_size(asset, entry, stop_loss, dep, used_risk, direction=direction, fixed_risk_usd=fixed_usd)
 
     fut_sl: Optional[float] = None
+    fut_tp1: Optional[float] = None
+    fut_tp2: Optional[float] = None
+    fut_tp3: Optional[float] = None
     fut_basis: Optional[float] = None
     fut_src = ""
     if data.futures_price is not None and data.futures_price > 0:
         raw_basis = data.futures_price - data.last_price
         fut_basis = _round_p(asset, raw_basis)
         fut_sl = _round_p(asset, stop_loss + raw_basis)
+        fut_tp1 = _round_p(asset, tp1 + raw_basis)
+        fut_tp2 = _round_p(asset, tp2 + raw_basis)
+        fut_tp3 = _round_p(asset, tp3 + raw_basis)
         fut_src = data.futures_source_label or "фьючерс"
 
     score = float(getattr(pattern, "score", 0.0) or 0.0)
@@ -292,6 +301,9 @@ def _build_neely_signal(
         neely_badge=badge,
         wave_confirmations=confirmations,
         futures_stop_loss=fut_sl,
+        futures_tp1=fut_tp1,
+        futures_tp2=fut_tp2,
+        futures_tp3=fut_tp3,
         futures_basis=fut_basis,
         futures_source_label=fut_src,
         tp_mode=3,

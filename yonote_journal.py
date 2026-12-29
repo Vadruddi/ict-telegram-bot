@@ -267,7 +267,12 @@ def signal_body(method,sig,analysis):
         lines.append(f"| {label} | {levels[k]:.2f} | {r} |")
     fut=getattr(sig,"futures_stop_loss",None)
     if fut is not None:
-        lines.append(f"\n**Фьючерсный SL из сигнала:** {fut:.2f} ({_markdown(sig.futures_source_label)}); базис {_markdown(sig.futures_basis)}. Entry и TP — исходные спотовые ориентиры, не подтверждённые цены исполнения.")
+        ftps=[getattr(sig,k,None) for k in ("futures_tp1","futures_tp2","futures_tp3")]
+        if all(v is not None for v in ftps):
+            tp_txt=f"TP1 {ftps[0]:.2f} · TP2 {ftps[1]:.2f} · TP3 {ftps[2]:.2f}"
+        else:
+            tp_txt="TP — спотовые"
+        lines.append(f"\n**Фьючерсные уровни из сигнала:** SL {fut:.2f} · {tp_txt} ({_markdown(sig.futures_source_label)}); базис {_markdown(sig.futures_basis)}. В таблице — спотовые уровни источника анализа; фьючерсные сдвинуты на базис.")
     lines.extend(["", f"R:R по боту: {sig.rr_ratio}:1. Значения R в таблице рассчитаны по спотовым уровням.",
                   f"Риск по боту: ${sig.risk_usd}; объём: {_markdown(sig.position_size_label)}.",
                   f"Оценка: {sig.confidence_score}/100", f"Стратегия: {_markdown(setup)}",

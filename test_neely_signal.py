@@ -61,6 +61,24 @@ class NeelySignalTests(unittest.TestCase):
         self.assertEqual(short_sig.neely_badge, "🟢 подтверждён")
         self.assertEqual(short_sig.wave_confirmations[0], "Правило: R — D")
 
+    def test_futures_levels_shift_stop_and_tp_by_basis(self):
+        data = N(asset="BTCUSDT", display_name="Биткоин", last_price=100.0, futures_price=101.0,
+                 futures_source_label="BingX фьючерс")
+        cfg = {"risk_percent": 1.0, "crypto_risk_usd": 30.0, "btc_deposit_usd": 1000.0}
+        s = ie._build_neely_signal(
+            data, cfg, "M15", _pat(inval=99.0), {"ruleId": "R", "detail": "D"}, "pass", 2, 1, 100.0, 1.0, 0.1
+        )
+        self.assertIsNotNone(s)
+        self.assertAlmostEqual(s.futures_basis, 1.0, places=1)
+        self.assertAlmostEqual(s.futures_stop_loss, s.stop_loss + 1.0, delta=0.11)
+        self.assertAlmostEqual(s.futures_tp1, s.tp1 + 1.0, delta=0.11)
+        self.assertAlmostEqual(s.futures_tp2, s.tp2 + 1.0, delta=0.11)
+        self.assertAlmostEqual(s.futures_tp3, s.tp3 + 1.0, delta=0.11)
+        from profit_protection import format_signal_message_html
+        msg = format_signal_message_html(s, None)
+        self.assertIn(f"TP1 (1/3 + Стоп в БУ):</b> <code>{s.futures_tp1:.1f}", msg)
+        self.assertIn("TP — BingX фьючерс; спот:", msg)
+
 
 if __name__ == "__main__":
     unittest.main()

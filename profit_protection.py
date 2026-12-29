@@ -1024,10 +1024,11 @@ def format_signal_message_html(sig: ICTTradeSignal, analysis: FullICTAnalysis) -
     act_ru = "КУПИТЬ" if sig.direction == 1 else "ПРОДАТЬ"
     r_str = f"{sig.risk_usd:.0f}" if abs(sig.risk_usd - round(sig.risk_usd)) < 0.005 else f"{sig.risk_usd:.2f}"
     pos_header = f"📦 <b>Сколько {act_ru} (стоп ${r_str}):</b>"
+    f_lbl = html.escape(sig.futures_source_label or "фьючерс")
+    diff_s = ""
     if sig.futures_stop_loss is not None:
         diff_val = sig.futures_basis or 0.0
         diff_s = f"{diff_val:+.{price_decimals(asset, sig.entry_price)}f}"
-        f_lbl = html.escape(sig.futures_source_label or "фьючерс")
         stop_line = (
             f"🛑 <b>Стоп-лосс ({f_lbl}):</b> <code>{_fmt_p(asset, sig.futures_stop_loss)}</code>  "
             f"<i>(спот: {_fmt_p(asset, sig.stop_loss)}, разница {diff_s})</i>\n"
@@ -1035,11 +1036,21 @@ def format_signal_message_html(sig: ICTTradeSignal, analysis: FullICTAnalysis) -
     else:
         stop_line = f"🛑 <b>Стоп-лосс (спот):</b> <code>{_fmt_p(asset, sig.stop_loss)}</code>\n"
 
-    tp_block = (
-        f"🛡 <b>TP1 (1/3 + Стоп в БУ):</b> <code>{_fmt_p(asset, sig.tp1)}</code>\n"
-        f"💰 <b>TP2 (1/3 + Стоп на TP1):</b> <code>{_fmt_p(asset, sig.tp2)}</code>\n"
-        f"🏆 <b>TP3 (Финальная 1/3):</b> <code>{_fmt_p(asset, sig.tp3)}</code>  <i>(R:R = {sig.rr_ratio}:1)</i>\n"
-    )
+    fut_tps = tuple(getattr(sig, k, None) for k in ("futures_tp1", "futures_tp2", "futures_tp3"))
+    if all(v is not None for v in fut_tps):
+        tp_block = (
+            f"🛡 <b>TP1 (1/3 + Стоп в БУ):</b> <code>{_fmt_p(asset, fut_tps[0])}</code>\n"
+            f"💰 <b>TP2 (1/3 + Стоп на TP1):</b> <code>{_fmt_p(asset, fut_tps[1])}</code>\n"
+            f"🏆 <b>TP3 (Финальная 1/3):</b> <code>{_fmt_p(asset, fut_tps[2])}</code>  <i>(R:R = {sig.rr_ratio}:1)</i>\n"
+            f"<i>TP — {f_lbl}; спот: {_fmt_p(asset, sig.tp1)} / {_fmt_p(asset, sig.tp2)} / {_fmt_p(asset, sig.tp3)}"
+            f" (разница {diff_s})</i>\n"
+        )
+    else:
+        tp_block = (
+            f"🛡 <b>TP1 (1/3 + Стоп в БУ):</b> <code>{_fmt_p(asset, sig.tp1)}</code>\n"
+            f"💰 <b>TP2 (1/3 + Стоп на TP1):</b> <code>{_fmt_p(asset, sig.tp2)}</code>\n"
+            f"🏆 <b>TP3 (Финальная 1/3):</b> <code>{_fmt_p(asset, sig.tp3)}</code>  <i>(R:R = {sig.rr_ratio}:1)</i>\n"
+        )
 
     return (
         f"{emoji} <b>СИГНАЛ НИЛИ: {html.escape(sig.display_name)} — {sig.direction_str}</b>\n"

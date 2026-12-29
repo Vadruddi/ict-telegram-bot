@@ -15,6 +15,8 @@ def sig(direction=1):
              created_ts=1800000001.,entry_price=103,stop_loss=101 if direction==1 else 105,
              tp1=105 if direction==1 else 101,tp2=107 if direction==1 else 99,
              tp3=109 if direction==1 else 97, futures_stop_loss=102 if direction==1 else 106,
+             futures_tp1=106 if direction==1 else 102, futures_tp2=108 if direction==1 else 100,
+             futures_tp3=110 if direction==1 else 98,
              futures_basis=1.,futures_source_label='BingX',rr_ratio=3,confidence_score=67,
              risk_usd=30,position_size_label='test',reasons_ru=['test'],setup_title_ru='demo')
 
@@ -109,6 +111,12 @@ class JournalTests(unittest.TestCase):
     def test_uni_signal_title_supported(self):
         s=sig(); s.asset='UNIUSDT'
         self.assertEqual(yj.signal_title('ICT',s),'ICT · UNI-USDT · Long · 2027-01-15T08:00Z')
+    def test_signal_body_lists_futures_tp_levels(self):
+        body=yj.signal_body('ICT',sig(1),N(data=N(source_label='spot')))
+        self.assertIn("SL 102.00 · TP1 106.00 · TP2 108.00 · TP3 110.00",body)
+        old=sig(1); del old.futures_tp1
+        legacy=yj.signal_body('ICT',old,N(data=N(source_label='spot')))
+        self.assertIn("TP — спотовые",legacy)
     def test_missing_tf_section_is_created_under_root(self):
         api=Mock(); api.call.side_effect=[{'data':[]},
             {'data':{'id':'r','title':'OpenWawes','parentDocumentId':None,'collectionId':'c'}},

@@ -52,6 +52,28 @@ class ChartTests(unittest.TestCase):
         self.assertEqual([f.name for f in frames],list(ch.FRAMES))
         self.assertEqual(frames[0].labels,[(1799999900,100.,'custom label')])
         self.assertFalse(frames[-1].labels)
+    def test_frames_only_signal_tf_and_lower(self):
+        s=sig()
+        cases={
+            "M5 (закрытая свеча)": ["M5"],
+            "M15 (закрытая свеча)": ["M15","M5"],
+            "H1 (закрытая свеча)": ["H1","M15","M5"],
+            "H4 (закрытая свеча)": ["H4","H1","M15","M5"],
+            "288m (закрытая свеча)": ["288m","H4","H1","M15","M5"],
+            "D1 (закрытая свеча)": ["288m","H4","H1","M15","M5"],
+        }
+        for tf, expected in cases.items():
+            s.entry_timeframe=tf
+            self.assertEqual(ch.frames_for_signal(s), expected, tf)
+    def test_capture_frames_m5_signal_has_only_m5(self):
+        data=N(asset='BTCUSDT',source_label='test',bars_m5=bars(30,300),bars_m15=[],bars_h1=[],
+               bars_h4=[],bars_288m=[],bars_m1=[])
+        s=sig(); s.entry_timeframe="M5 (закрытая свеча, подтверждение Нили)"
+        frames=ch.capture_frames(N(data=data),s)
+        self.assertEqual([f.name for f in frames],["M5"])
+        s.entry_timeframe="H1 (закрытая свеча)"
+        frames=ch.capture_frames(N(data=data),s)
+        self.assertEqual([f.name for f in frames],["H1","M15","M5"])
     def test_ict_coordinate_mapping_uses_original_builder(self):
         from wave_chart import build_wave_chart
         data=N(asset="BTCUSDT",source_label="fixture",bars_d1=bars(80,86400),

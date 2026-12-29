@@ -9,11 +9,34 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
 
-FRAMES = {"288m":17280, "H1":3600, "M15":900, "M5":300, "M3":180}
+FRAMES = {"288m":17280, "H4":14400, "H1":3600, "M15":900, "M5":300}
 NATIVE = {
-    "288m":("288m","m15",38),
+    "288m":("288m","m15",38), "H4":("h4","h1",44),
     "H1":("h1","m5",44), "M15":("m15","m1",44),
 }
+# Период сигнального ТФ в секундах (старший -> младший).
+SIGNAL_TF_SECONDS = {"D1":86400, "288m":17280, "H4":14400, "H1":3600, "M15":900, "M5":300}
+
+
+def normalize_signal_tf(value):
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    token = raw.split()[0].upper().replace("М", "M")
+    if token in SIGNAL_TF_SECONDS:
+        return token
+    if token in ("288",):
+        return "288m"
+    return token
+
+
+def frames_for_signal(sig):
+    """Only charts of the signal timeframe and lower ones (no higher TFs)."""
+    tf = normalize_signal_tf(getattr(sig, "entry_timeframe", ""))
+    limit = SIGNAL_TF_SECONDS.get(tf)
+    if limit is None:
+        return list(FRAMES)
+    return [name for name, seconds in FRAMES.items() if seconds <= limit]
 MSK = dt.timezone(dt.timedelta(hours=3))
 
 
@@ -92,13 +115,19 @@ def structural_levels(report):
     return out
 
 
-def capture_frames(analysis,sig):
+def capture_frames(analysis,sig,names=None):
     d=analysis.data
     cutoff=sig.created_ts
     out=[]
+    allowed=set(frames_for_signal(sig))
     for name,seconds in FRAMES.items():
+        if names is not None:
+            if name not in names:
+                continue
+        elif name not in allowed:
+            continue
         key=name.lower()
-        bars=aggregate_m3(d.bars_m1,cutoff) if name=="M3" else getattr(d,"bars_"+key)
+        bars=getattr(d,"bars_"+key,None) or []
         unique={b.timestamp:b for b in bars if b.timestamp<=cutoff}
         bars=[unique[k] for k in sorted(unique)][-150:]
         segs=[]; labels=[]; structure=[]

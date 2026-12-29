@@ -274,7 +274,7 @@ def signal_body(method,sig,analysis):
                   "", "## Логика сигнала"])
     lines.extend("- "+_markdown(r) for r in sig.reasons_ru)
     lines.extend("- "+_markdown(r) for r in getattr(sig,"wave_confirmations",[]))
-    lines.extend(["", "## Графики на момент сигнала", "Исходные свечи и разметка бота; графики исполнения фьючерса не подменяют спот. M5/M3: нет исходной волновой разметки."])
+    lines.extend(["", "## Графики на момент сигнала", "Только таймфрейм сигнала и младшие ТФ; графики исполнения фьючерса не подменяют спот. M5: нет исходной волновой разметки."])
     return "\n\n".join(lines[:6])+"\n"+"\n".join(lines[6:])
 
 def _append_links(api, docid, links):
@@ -302,7 +302,7 @@ def _append_links(api, docid, links):
 
 
 def publish_signal(method,sig,analysis,cfg,*,original_png=None,on_doc=None):
-    from journal_charts import capture_frames,render_chart
+    from journal_charts import capture_frames,render_chart,frames_for_signal,normalize_signal_tf
     token,base,root,parent,hosts,tf_parents=unpack_cfg(cfg)
     api=YonoteAPI(token,base)
     tf=signal_tf(sig)
@@ -312,8 +312,12 @@ def publish_signal(method,sig,analysis,cfg,*,original_png=None,on_doc=None):
     if find_existing(api,parent,name):
         return "duplicate (no writes)"
     # Generate all source charts before creating a document, reducing partial writes.
+    # Только ТФ сигнала и младше; ТФ сигнала уже есть в оригинальном PNG бота.
+    sig_tf=normalize_signal_tf(getattr(sig,"entry_timeframe",""))
     images=[("Original-bot",original_png)] if original_png is not None else []
     for f in capture_frames(analysis,sig):
+        if original_png is not None and f.name==sig_tf:
+            continue
         if not f.bars: continue
         try:
             images.append((f.name,render_chart(f,sig,method,analysis.data.source_label)))
@@ -321,7 +325,10 @@ def publish_signal(method,sig,analysis,cfg,*,original_png=None,on_doc=None):
             continue
     body=signal_body(method,sig,analysis)
     if original_png is None: body+="\n\nИсходный PNG бота недоступен."
-    missing=[f for f in ("288m","H1","M15","M5","M3") if f not in {n for n,_ in images}]
+    wanted=frames_for_signal(sig)
+    if original_png is not None:
+        wanted=[f for f in wanted if f!=sig_tf]
+    missing=[f for f in wanted if f not in {n for n,_ in images}]
     if missing: body+="\n\nНедостаточно исходных свечей: "+", ".join(missing)
     # Recheck after rendering, to reduce collisions with manually submitted MCP cards.
     if find_existing(api,parent,name):

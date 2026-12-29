@@ -100,6 +100,26 @@ class TimeframeRoutingTests(unittest.TestCase):
                 yj.publish_signal("ICT", s, N(data=N(source_label="spot")), cfg, original_png=b"orig")
         self.assertEqual(api.call.call_count, 1)
 
+    def test_m5_signal_skips_duplicate_m5_frame_and_higher_tfs(self):
+        s = sig()
+        s.asset = "UNIUSDT"
+        s.entry_timeframe = "M5 (закрытая свеча, подтверждение Нили)"
+        cfg = ("token", "base", ROOT, "p_def", {"storage"}, {"M5": "p_m5"})
+        api, calls = _api({"p_m5": "Статистика M5"})
+        m5 = ch.Frame("M5", 300, bars(20, 300), [], [], [], [], "demo")
+        m15 = ch.Frame("M15", 900, bars(20, 900), [], [], [], [], "demo")
+        with patch.object(yj, "YonoteAPI", return_value=api), \
+             patch.object(ch, "capture_frames", return_value=[m5, m15]), \
+             patch.object(ch, "render_chart", return_value=b"png"), \
+             patch.object(yj, "upload_png", return_value="https://example/image"):
+            result = yj.publish_signal("ICT", s, N(data=N(source_label="spot")), cfg, original_png=b"orig")
+        self.assertEqual(result, "created, 2 charts")
+        appended = [p["text"] for ep, p in calls if ep == "documents.update" and p.get("append")]
+        joined = "\n".join(appended)
+        self.assertIn("Оригинальный график бота", joined)
+        self.assertIn("### M15", joined)
+        self.assertNotIn("### M5", joined)
+
     def test_signal_tf_extraction(self):
         self.assertEqual(yj.normalize_tf("D1 (закрытая свеча)"), "D1")
         self.assertEqual(yj.normalize_tf("288m (закрытая свеча)"), "288m")

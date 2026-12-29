@@ -207,4 +207,12 @@ def _drain(db_path):
                     )
                     conn.commit()
                     print(f"[VahaTrade] Event delivery pending ({type(exc).__name__})", flush=True)
+            try:
+                import journal_boards
+                journal_boards.sync_boards(db_path)
+            except Exception as exc:
+                try:
+                    journal_boards.log_pending(exc)
+                except Exception:
+                    print(f"[VahaTrade] Boards sync pending ({type(exc).__name__})", flush=True)
             time.sleep(10)

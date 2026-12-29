@@ -301,7 +301,7 @@ def _append_links(api, docid, links):
             print(f"[VahaTrade] image links: {type(exc).__name__}; retry {attempt+1}/3",flush=True)
 
 
-def publish_signal(method,sig,analysis,cfg,*,original_png=None):
+def publish_signal(method,sig,analysis,cfg,*,original_png=None,on_doc=None):
     from journal_charts import capture_frames,render_chart
     token,base,root,parent,hosts,tf_parents=unpack_cfg(cfg)
     api=YonoteAPI(token,base)
@@ -332,6 +332,11 @@ def publish_signal(method,sig,analysis,cfg,*,original_png=None):
     docid=doc["id"]
     if doc.get("parentDocumentId")!=parent or doc.get("collectionId")!=collection:
         raise ValueError("Created document outside expected scope; stopped")
+    if on_doc is not None:
+        try:
+            on_doc(doc)
+        except Exception as exc:
+            print(f"[VahaTrade] card callback skipped ({type(exc).__name__})",flush=True)
     links=[]
     failed=[]
     try:
@@ -358,7 +363,13 @@ def _run():
     while True:
         method,sig,analysis,cfg,original_png=_queue.get()
         try:
-            print("[VahaTrade] "+publish_signal(method,sig,analysis,cfg,original_png=original_png),flush=True)
+            def _remember(doc):
+                try:
+                    import journal_boards
+                    journal_boards.on_card_created(sig.signal_id, cfg[1], doc)
+                except Exception:
+                    pass
+            print("[VahaTrade] "+publish_signal(method,sig,analysis,cfg,original_png=original_png,on_doc=_remember),flush=True)
         except Exception as exc:
             # Do not log request URLs, body, keys, or signed form credentials.
             print(f"[VahaTrade] Journal delivery failed ({type(exc).__name__}); check the card before retry.",flush=True)

@@ -73,6 +73,9 @@ class ActiveTradeRecord:
     model_name_ru: str = ""
     rr_ratio: float = 0.0
     confidence_score: float = 0.0
+    card_url: str = ""
+    last_price: float = 0.0
+    last_r: float = 0.0
 
 
 @dataclass
@@ -121,7 +124,10 @@ def init_db() -> None:
                     entry_timeframe TEXT DEFAULT '',
                     model_name_ru TEXT DEFAULT '',
                     rr_ratio REAL DEFAULT 0,
-                    confidence_score REAL DEFAULT 0
+                    confidence_score REAL DEFAULT 0,
+                    card_url TEXT DEFAULT '',
+                    last_price REAL DEFAULT 0,
+                    last_r REAL DEFAULT 0
                 )
                 """
             )
@@ -131,9 +137,39 @@ def init_db() -> None:
                 ("model_name_ru", "TEXT DEFAULT ''"),
                 ("rr_ratio", "REAL DEFAULT 0"),
                 ("confidence_score", "REAL DEFAULT 0"),
+                ("card_url", "TEXT DEFAULT ''"),
+                ("last_price", "REAL DEFAULT 0"),
+                ("last_r", "REAL DEFAULT 0"),
             ):
                 if _col not in at_cols:
                     conn.execute(f"ALTER TABLE active_trades ADD COLUMN {_col} {_ddl}")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS closed_trades (
+                    signal_id TEXT PRIMARY KEY,
+                    asset TEXT NOT NULL,
+                    display_name TEXT NOT NULL,
+                    direction INTEGER NOT NULL,
+                    entry_price REAL NOT NULL,
+                    initial_stop REAL NOT NULL,
+                    tp1 REAL NOT NULL,
+                    tp2 REAL NOT NULL,
+                    tp3 REAL NOT NULL,
+                    position_size_label TEXT NOT NULL,
+                    entry_timeframe TEXT DEFAULT '',
+                    model_name_ru TEXT DEFAULT '',
+                    rr_ratio REAL DEFAULT 0,
+                    confidence_score REAL DEFAULT 0,
+                    created_ts REAL NOT NULL,
+                    card_url TEXT DEFAULT '',
+                    closed_ts REAL NOT NULL,
+                    final_status TEXT NOT NULL,
+                    exit_price REAL NOT NULL,
+                    realized_r REAL DEFAULT 0,
+                    stop_at_close REAL
+                )
+                """
+            )
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS signal_history (
@@ -237,6 +273,45 @@ def _fmt_p(asset: str, p: float) -> str:
     return f"{p:.{price_decimals(asset, p)}f}"
 
 
+def _archive_closed(conn, trade, *, final_status: str, exit_price: float,
+                    realized_r: float, closed_ts: Optional[float] = None,
+                    stop_at_close: Optional[float] = None) -> None:
+    """Сохранить закрытую сделку для разделов YouNote «Закрытые сделки»/статистики."""
+    if isinstance(trade, dict):
+        get = lambda key, default=None: trade.get(key, default)
+    else:
+        get = lambda key, default=None: getattr(trade, key, default)
+    cols = _state_store.CLOSED_COLUMNS
+    vals = {
+        "signal_id": get("signal_id", ""),
+        "asset": get("asset", ""),
+        "display_name": get("display_name", "") or get("asset", ""),
+        "direction": int(get("direction", 1) or 1),
+        "entry_price": float(get("entry_price", 0.0) or 0.0),
+        "initial_stop": float(get("initial_stop", 0.0) or 0.0),
+        "tp1": float(get("tp1", 0.0) or 0.0),
+        "tp2": float(get("tp2", 0.0) or 0.0),
+        "tp3": float(get("tp3", 0.0) or 0.0),
+        "position_size_label": str(get("position_size_label", "") or ""),
+        "entry_timeframe": str(get("entry_timeframe", "") or ""),
+        "model_name_ru": str(get("model_name_ru", "") or ""),
+        "rr_ratio": float(get("rr_ratio", 0.0) or 0.0),
+        "confidence_score": float(get("confidence_score", 0.0) or 0.0),
+        "created_ts": float(get("created_ts", 0.0) or 0.0),
+        "card_url": str(get("card_url", "") or ""),
+        "closed_ts": float(time.time() if closed_ts is None else closed_ts),
+        "final_status": str(final_status),
+        "exit_price": float(exit_price),
+        "realized_r": round(float(realized_r), 2),
+        "stop_at_close": (None if stop_at_close is None else float(stop_at_close)),
+    }
+    placeholders = ", ".join("?" for _ in cols)
+    conn.execute(
+        f"INSERT OR REPLACE INTO closed_trades ({', '.join(cols)}) VALUES ({placeholders})",
+        tuple(vals[c] for c in cols),
+    )
+
+
 def get_active_trades(asset: Optional[str] = None) -> List[ActiveTradeRecord]:
     _restore_trades_state_once()
     init_db()
@@ -308,13 +383,22 @@ def register_new_signal(sig: ICTTradeSignal) -> None:
     with _DB_LOCK:
         conn = sqlite3.connect(DB_PATH)
         try:
-            for (old_sid,) in conn.execute(
-                "SELECT signal_id FROM active_trades WHERE asset = ? AND direction != ?",
+            cur_old = conn.execute(
+                "SELECT * FROM active_trades WHERE asset = ? AND direction != ?",
                 (sig.asset, sig.direction),
-            ).fetchall():
+            )
+            old_cols = [c[0] for c in cur_old.description]
+            for old_row in [dict(zip(old_cols, r)) for r in cur_old.fetchall()]:
+                old_sid = old_row["signal_id"]
+                old_risk = max(abs(float(old_row["entry_price"]) - float(old_row["initial_stop"])), 1e-9)
+                old_r = ((float(sig.entry_price) - float(old_row["entry_price"])) * int(old_row["direction"])) / old_risk
                 conn.execute(
                     "UPDATE signal_history SET closed_price = ?, final_status = 'REVERSED', closed_ts = ? WHERE signal_id = ?",
                     (sig.entry_price, time.time(), old_sid),
+                )
+                _archive_closed(
+                    conn, old_row, final_status="REVERSED", exit_price=float(sig.entry_price),
+                    realized_r=old_r, stop_at_close=float(old_row["current_stop"]),
                 )
             conn.execute("DELETE FROM active_trades WHERE asset = ? AND direction != ?", (sig.asset, sig.direction))
             conn.execute(
@@ -354,11 +438,20 @@ def close_active_trade_manually(asset: str) -> bool:
     with _DB_LOCK:
         conn = sqlite3.connect(DB_PATH)
         try:
-            rows = conn.execute("SELECT signal_id FROM active_trades WHERE asset = ?", (asset,)).fetchall()
+            cur_rows = conn.execute("SELECT * FROM active_trades WHERE asset = ?", (asset,))
+            cols = [c[0] for c in cur_rows.description]
+            rows = [dict(zip(cols, r)) for r in cur_rows.fetchall()]
             if not rows:
                 return False
-            for (sid,) in rows:
-                conn.execute("UPDATE signal_history SET final_status = 'MANUAL_CLOSE', closed_ts = ? WHERE signal_id = ?", (time.time(), sid))
+            for row in rows:
+                sid = row["signal_id"]
+                closed_ts = time.time()
+                risk = max(abs(float(row["entry_price"]) - float(row["initial_stop"])), 1e-9)
+                real_r = ((float(row["current_stop"]) - float(row["entry_price"])) * int(row["direction"])) / risk
+                conn.execute("UPDATE signal_history SET closed_price = ?, final_status = 'MANUAL_CLOSE', closed_ts = ?, realized_r = ? WHERE signal_id = ?",
+                             (row["current_stop"], closed_ts, round(real_r, 2), sid))
+                _archive_closed(conn, row, final_status="MANUAL_CLOSE", exit_price=float(row["current_stop"]),
+                                realized_r=real_r, closed_ts=closed_ts, stop_at_close=float(row["current_stop"]))
             conn.execute("DELETE FROM active_trades WHERE asset = ?", (asset,))
             conn.commit()
             closed = True
@@ -426,6 +519,10 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
                 asset = tr.asset
                 risk_r = max(abs(tr.entry_price - tr.initial_stop), 1e-8)
                 cur_r = ((cur_p - tr.entry_price) * d) / risk_r
+                conn.execute(
+                    "UPDATE active_trades SET last_price = ?, last_r = ? WHERE signal_id = ?",
+                    (float(cur_p), round(float(cur_r), 2), tr.signal_id),
+                )
 
                 recent_m1 = [b for b in (analysis.data.bars_m1[-10:] if analysis.data.bars_m1 else []) if b.timestamp >= int(tr.created_ts)]
                 hi_probe = max([cur_p] + [b.high for b in recent_m1])
@@ -464,9 +561,14 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
                         st = "TRAILED_PROFIT"
                         real_r = round((tp1_r + tp2_r + tp1_r) / 3.0, 2)
                     conn.execute("DELETE FROM active_trades WHERE signal_id = ?", (tr.signal_id,))
+                    closed_ts = time.time()
                     conn.execute(
                         "UPDATE signal_history SET closed_price = ?, final_status = ?, closed_ts = ?, realized_r = ? WHERE signal_id = ?",
-                        (tr.current_stop, st, time.time(), real_r, tr.signal_id),
+                        (tr.current_stop, st, closed_ts, real_r, tr.signal_id),
+                    )
+                    _archive_closed(
+                        conn, tr, final_status=st, exit_price=tr.current_stop, realized_r=real_r,
+                        closed_ts=closed_ts, stop_at_close=tr.current_stop,
                     )
                     if st == "STOP_LOSS":
                         stop_extra = f"Стоп-лосс: `{_fmt_p(asset, tr.current_stop)}` (вход `{_fmt_p(asset, tr.entry_price)}`)."
@@ -504,11 +606,16 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
                         )
                         fin_st = "TP3_WIN"
                     conn.execute("DELETE FROM active_trades WHERE signal_id = ?", (tr.signal_id,))
+                    closed_ts = time.time()
                     conn.execute(
                         "UPDATE signal_history SET closed_price = ?, final_status = ?, closed_ts = ?, realized_r = ? WHERE signal_id = ?",
-                        (tr.tp3, fin_st, time.time(), fin_r, tr.signal_id),
+                        (tr.tp3, fin_st, closed_ts, fin_r, tr.signal_id),
                     )
                     fin_price = tr.tp2 if is_two_tp else tr.tp3
+                    _archive_closed(
+                        conn, tr, final_status=fin_st, exit_price=fin_price, realized_r=fin_r,
+                        closed_ts=closed_ts, stop_at_close=tr.current_stop,
+                    )
                     save_trade_event(
                         conn, "ICT", tr, analysis,
                         event_type=fin_st, exit_price=fin_price, pnl=fin_r,

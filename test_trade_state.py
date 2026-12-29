@@ -25,6 +25,7 @@ def _trade_row(signal_id="UNIUSDT_S_1", asset="UNIUSDT", status="OPEN"):
         "tp2": 4.084, "tp3": 3.826, "position_size_label": "x", "status": status,
         "created_ts": 1798563959.0, "entry_timeframe": "D1 (закрытая свеча, подтверждение Нили)",
         "model_name_ru": "Нили: W–X–Y (D1)", "rr_ratio": 3.0, "confidence_score": 80.0,
+        "card_url": "",
     }
 
 
@@ -114,6 +115,35 @@ class StateStoreTests(unittest.TestCase):
              patch.object(pp._state_store, "save_active_trades_state") as save:
             pp._sync_trades_state()
         save.assert_not_called()
+
+    def test_closed_history_roundtrip(self):
+        closed = dict(_trade_row(signal_id="UNIUSDT_S_9", status="MANUAL_CLOSE"))
+        closed = {k: v for k, v in closed.items() if k != "card_url"}
+        closed.update({
+            "closed_ts": 1798564999.0, "final_status": "TP3_WIN",
+            "exit_price": 3.826, "realized_r": 3.0, "stop_at_close": 4.6, "card_url": "",
+        })
+        conn = sqlite3.connect(self.db1)
+        try:
+            pp._archive_closed(conn, _trade_row(signal_id="UNIUSDT_S_9"), final_status="TP3_WIN",
+                               exit_price=3.826, realized_r=3.0, closed_ts=1798564999.0, stop_at_close=4.6)
+            conn.commit()
+        finally:
+            conn.close()
+        api = Mock()
+        with patch.dict(os.environ, ENV, clear=True), patch.object(tss, "YonoteAPI", return_value=api):
+            self.assertTrue(tss.save_active_trades_state(self.db1, force=True))
+            saved = api.call.call_args.args[1]["text"]
+        decoded = tss.decode_state(saved)
+        self.assertEqual(len(decoded["closed"]), 1)
+        self.assertEqual(decoded["closed"][0]["final_status"], "TP3_WIN")
+        api2 = Mock()
+        api2.markdown.return_value = saved
+        with patch.dict(os.environ, ENV, clear=True), patch.object(tss, "YonoteAPI", return_value=api2):
+            tss.restore_active_trades_state(self.db2)
+        with closing(sqlite3.connect(self.db2)) as conn:
+            row = conn.execute("SELECT final_status, realized_r, exit_price FROM closed_trades").fetchone()
+        self.assertEqual(row, ("TP3_WIN", 3.0, 3.826))
 
     def test_restore_is_called_once_per_process(self):
         with patch.object(pp, "_state_store", Mock(restore_active_trades_state=Mock(return_value=0))) as store:

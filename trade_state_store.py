@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Durable snapshot of active_trades in YouNote (free Render DB is ephemeral)."""
+"""Durable snapshot of active/closed trades in YouNote (free Render DB is ephemeral)."""
 from __future__ import annotations
 
 import hashlib
@@ -16,11 +16,20 @@ _LOCK = threading.Lock()
 _LAST_SAVED_HASH = None
 _START = "<!-- VAHATRADE_ACTIVE_TRADES_STATE_START -->"
 _END = "<!-- VAHATRADE_ACTIVE_TRADES_STATE_END -->"
-COLUMNS = (
+ACTIVE_COLUMNS = (
     "signal_id", "asset", "display_name", "direction", "entry_price",
     "initial_stop", "current_stop", "tp1", "tp2", "tp3",
     "position_size_label", "status", "created_ts", "entry_timeframe",
-    "model_name_ru", "rr_ratio", "confidence_score",
+    "model_name_ru", "rr_ratio", "confidence_score", "card_url",
+)
+# Backward-compatible alias (older imports/tests use COLUMNS).
+COLUMNS = ACTIVE_COLUMNS
+CLOSED_COLUMNS = (
+    "signal_id", "asset", "display_name", "direction", "entry_price",
+    "initial_stop", "tp1", "tp2", "tp3", "position_size_label",
+    "entry_timeframe", "model_name_ru", "rr_ratio", "confidence_score",
+    "created_ts", "card_url", "closed_ts", "final_status", "exit_price",
+    "realized_r", "stop_at_close",
 )
 
 
@@ -37,14 +46,15 @@ def _cfg():
     return token, base, state_id
 
 
-def encode_state(trades, updated_ts=None):
+def encode_state(trades, history=None, updated_ts=None):
     payload = {
         "version": 1,
         "updated_ts": float(time.time() if updated_ts is None else updated_ts),
         "trades": trades,
+        "closed": list(history or []),
     }
     body = (
-        "## VahaTrade — служебное состояние активных сделок\n\n"
+        "## VahaTrade — служебное состояние сделок бота\n\n"
         "Автоматически обновляется ботом. Не редактируйте вручную.\n\n"
         + _START + "\n```json\n"
         + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
@@ -72,19 +82,33 @@ def decode_state(markdown):
         return None
     if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("trades"), list):
         return None
+    if not isinstance(data.get("closed", []), list):
+        return None
     return data
 
 
 def _rows_from_db(conn):
     rows = conn.execute(
-        "SELECT " + ", ".join(COLUMNS) + " FROM active_trades ORDER BY created_ts DESC"
+        "SELECT " + ", ".join(ACTIVE_COLUMNS) + " FROM active_trades ORDER BY created_ts DESC"
     ).fetchall()
-    return [dict(zip(COLUMNS, row)) for row in rows]
+    return [dict(zip(ACTIVE_COLUMNS, row)) for row in rows]
+
+
+def _closed_rows_from_db(conn):
+    rows = conn.execute(
+        "SELECT " + ", ".join(CLOSED_COLUMNS) + " FROM closed_trades ORDER BY closed_ts DESC"
+    ).fetchall()
+    return [dict(zip(CLOSED_COLUMNS, row)) for row in rows]
 
 
 def _hash_payload(payload):
-    trades = payload.get("trades") if isinstance(payload, dict) else None
-    raw = json.dumps(trades or [], ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    if not isinstance(payload, dict):
+        payload = {}
+    part = {
+        "trades": payload.get("trades") or [],
+        "closed": payload.get("closed") or [],
+    }
+    raw = json.dumps(part, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -96,9 +120,10 @@ def save_active_trades_state(db_path, *, force=False):
     conn = sqlite3.connect(db_path, timeout=10)
     try:
         trades = _rows_from_db(conn)
+        closed = _closed_rows_from_db(conn)
     finally:
         conn.close()
-    text, payload = encode_state(trades)
+    text, payload = encode_state(trades, closed)
     digest = _hash_payload(payload)
     global _LAST_SAVED_HASH
     with _LOCK:
@@ -114,10 +139,13 @@ def _valid_trade(row):
     if not isinstance(row, dict):
         return None
     out = {}
-    for col in COLUMNS:
-        if col not in row:
+    for col in ACTIVE_COLUMNS:
+        if col in row:
+            out[col] = row[col]
+        elif col == "card_url":
+            out[col] = ""
+        else:
             return None
-        out[col] = row[col]
     try:
         out["direction"] = int(out["direction"])
         if out["direction"] not in (-1, 1):
@@ -136,6 +164,51 @@ def _valid_trade(row):
     out["status"] = str(out.get("status") or "OPEN")
     out["entry_timeframe"] = str(out.get("entry_timeframe") or "")
     out["model_name_ru"] = str(out.get("model_name_ru") or "")
+    out["card_url"] = str(out.get("card_url") or "")
+    return out
+
+
+def _valid_closed(row):
+    if not isinstance(row, dict):
+        return None
+    out = {}
+    for col in CLOSED_COLUMNS:
+        if col in row:
+            out[col] = row[col]
+        elif col in ("entry_timeframe", "model_name_ru", "card_url"):
+            out[col] = ""
+        elif col in ("rr_ratio", "confidence_score", "realized_r"):
+            out[col] = 0.0
+        elif col == "position_size_label":
+            out[col] = ""
+        elif col == "stop_at_close":
+            out[col] = None
+        else:
+            return None
+    try:
+        out["direction"] = int(out["direction"])
+        if out["direction"] not in (-1, 1):
+            return None
+        for col in ("entry_price", "initial_stop", "tp1", "tp2", "tp3", "created_ts",
+                    "closed_ts", "exit_price", "realized_r", "rr_ratio", "confidence_score"):
+            out[col] = float(out[col])
+        if not out["signal_id"] or not out["asset"]:
+            return None
+    except (TypeError, ValueError):
+        return None
+    out["signal_id"] = str(out["signal_id"])
+    out["asset"] = str(out["asset"])
+    out["display_name"] = str(out.get("display_name") or out["asset"])
+    out["position_size_label"] = str(out.get("position_size_label") or "")
+    out["entry_timeframe"] = str(out.get("entry_timeframe") or "")
+    out["model_name_ru"] = str(out.get("model_name_ru") or "")
+    out["card_url"] = str(out.get("card_url") or "")
+    out["final_status"] = str(out.get("final_status") or "")
+    if out.get("stop_at_close") is not None:
+        try:
+            out["stop_at_close"] = float(out["stop_at_close"])
+        except (TypeError, ValueError):
+            out["stop_at_close"] = None
     return out
 
 
@@ -157,10 +230,10 @@ def restore_active_trades_state(db_path):
             row = _valid_trade(raw)
             if row is None:
                 continue
-            placeholders = ", ".join("?" for _ in COLUMNS)
+            placeholders = ", ".join("?" for _ in ACTIVE_COLUMNS)
             cur = conn.execute(
-                f"INSERT OR IGNORE INTO active_trades ({', '.join(COLUMNS)}) VALUES ({placeholders})",
-                tuple(row[c] for c in COLUMNS),
+                f"INSERT OR IGNORE INTO active_trades ({', '.join(ACTIVE_COLUMNS)}) VALUES ({placeholders})",
+                tuple(row[c] for c in ACTIVE_COLUMNS),
             )
             if cur.rowcount:
                 restored += 1
@@ -171,11 +244,29 @@ def restore_active_trades_state(db_path):
                 (row["signal_id"], row["asset"], row["direction"], row["entry_price"],
                  row["created_ts"], row["initial_stop"], ""),
             )
+        for raw in data.get("closed") or []:
+            row = _valid_closed(raw)
+            if row is None:
+                continue
+            placeholders = ", ".join("?" for _ in CLOSED_COLUMNS)
+            conn.execute(
+                f"INSERT OR IGNORE INTO closed_trades ({', '.join(CLOSED_COLUMNS)}) VALUES ({placeholders})",
+                tuple(row[c] for c in CLOSED_COLUMNS),
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO signal_history "
+                "(signal_id, asset, direction, entry_price, closed_price, final_status, created_ts, closed_ts, initial_stop, realized_r, neely_badge) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (row["signal_id"], row["asset"], row["direction"], row["entry_price"],
+                 row["exit_price"], row["final_status"], row["created_ts"], row["closed_ts"],
+                 row["initial_stop"], row["realized_r"], ""),
+            )
         conn.commit()
         local = _rows_from_db(conn)
+        local_closed = _closed_rows_from_db(conn)
     finally:
         conn.close()
-    if _hash_payload({"trades": local}) == _hash_payload(data):
+    if _hash_payload({"trades": local, "closed": local_closed}) == _hash_payload(data):
         with _LOCK:
             _LAST_SAVED_HASH = _hash_payload(data)
     return restored

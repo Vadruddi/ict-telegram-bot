@@ -58,6 +58,28 @@ signed form, not the Yonote credential. The bytes are checked via the
 authenticated attachment redirect before embedding the image. No old
 documents, shares or deletes are touched.
 
+## Open / closed trade boards
+
+Under OpenWawes the bot maintains plain-text boards (no screenshots) in the
+existing sections, found/created by title under the root:
+
+- «Активные сделки» — open trades with timeframe, direction, entry, current
+  stop (marked БУ after TP1 / «на TP1» after TP2), TP1–TP3, status, last price
+  and current P/L in R, plus a link to the card;
+- «Закрытые сделки» — trades closed by stop, breakeven/trailing, final TP,
+  reversal or manual close, with result in R and link to the card;
+- «Общая статистика», «Статистика по монетам» — summary tables (win rate, sum R,
+  breakdown by timeframe / result / coin);
+- «Карточки сделок» — index of links to all cards (cards themselves stay in
+  «Статистика <TF>»).
+
+The journal background worker re-renders the boards every 10 seconds from the
+local `active_trades` / `closed_trades` tables and writes only changed sections.
+The managed content is wrapped in `<!-- VAHATRADE_BOARD_START -->` …
+`<!-- VAHATRADE_BOARD_END -->` markers; manual text outside the block is kept.
+Closed trades are included in the YouNote state snapshot and restored after a
+restart, so the history survives ephemeral Render storage too.
+
 ## Trade events (TP / SL / breakeven)
 
 The signal card lives in the section of its entry timeframe. When an active

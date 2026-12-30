@@ -132,6 +132,22 @@ class ActiveTradesButtonTests(unittest.TestCase):
         self.assertIn("+0.39R", html)
         self.assertIn("https://yn.example/doc/uni", html)
 
+    def test_format_active_trades_uses_fresh_quote_and_hides_unknown_price(self):
+        tr = N(
+            asset="LTCUSDT", display_name="LTC (USDT)", direction=1,
+            entry_price=39.43, initial_stop=39.053, current_stop=39.053,
+            tp1=39.807, tp2=40.184, tp3=40.561, status="OPEN",
+            entry_timeframe="H4 (закрытая свеча)", card_url="",
+            last_price=39.43,
+        )
+        html = tb.format_active_trades_html([tr], {}, quotes={"LTCUSDT": 39.9})
+        self.assertIn("39.900", html)
+        self.assertIn("+1.25R", html)
+        # Без свежей котировки не показываем цену входа как «текущую» и 0.00R.
+        html2 = tb.format_active_trades_html([tr], {})
+        self.assertIn("Сейчас: —", html2)
+        self.assertNotIn("39.430 (+0.00R)", html2)
+
 
 class CloudEnvTests(unittest.TestCase):
     def test_quiet_mode_env_enables_24_7_and_hours(self):

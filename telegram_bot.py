@@ -31,7 +31,7 @@ from bingx_trader import (
 )
 from chart_renderer import render_wave_chart
 from config import load_settings, register_chat_id, save_settings, update_setting
-from data_feed import fetch_btc_with_eth_smt, fetch_crypto_asset, fetch_eth_with_btc_smt, fetch_top_volume_assets
+from data_feed import fetch_btc_with_eth_smt, fetch_crypto_asset, fetch_crypto_last_price, fetch_eth_with_btc_smt, fetch_top_volume_assets
 from ict_engine import FullICTAnalysis, ICTTradeSignal, analyze_ict_full, price_decimals
 from profit_protection import (
     add_price_alert,
@@ -112,15 +112,31 @@ def asset_title(asset: str) -> str:
     return f"{asset[:-4] if asset.endswith('USDT') else asset} (USDT)"
 
 
-def format_active_trades_html(trades: List[Any], latest_analysis: Dict[str, Any]) -> str:
+def format_active_trades_html(trades: List[Any], latest_analysis: Dict[str, Any], quotes: Dict[str, float] = None) -> str:
     lines = ["📌 <b>АКТИВНЫЕ СДЕЛКИ (ВОЛНЫ НИЛИ):</b>", ""]
+    quotes = quotes or {}
     for tr in trades:
         cur_a = latest_analysis.get(tr.asset)
-        if cur_a is not None:
-            cur_p = float(cur_a.data.last_price)
+        cur_p = None
+        try:
+            q = float(quotes.get(tr.asset) or 0.0)
+            if q > 0:
+                cur_p = q
+        except (TypeError, ValueError):
+            pass
+        if cur_p is None and cur_a is not None:
+            try:
+                lp = float(cur_a.data.last_price)
+                if lp > 0:
+                    cur_p = lp
+            except (TypeError, ValueError, AttributeError):
+                pass
+        if cur_p is not None:
+            cur_r = ((cur_p - tr.entry_price) * tr.direction) / max(abs(tr.entry_price - tr.initial_stop), 1e-8)
+            now_txt = f"<code>{fmt_asset_price(tr.asset, cur_p)}</code> (<b>{cur_r:+.2f}R</b>)"
         else:
-            cur_p = float(tr.last_price or tr.entry_price)
-        cur_r = ((cur_p - tr.entry_price) * tr.direction) / max(abs(tr.entry_price - tr.initial_stop), 1e-8)
+            # Не показываем цену входа как «текущую» и 0.00R, пока нет свежей котировки.
+            now_txt = "—"
         tf = (tr.entry_timeframe or "").split(" ")[0] if tr.entry_timeframe else ""
         tf_s = f" · {html.escape(tf)}" if tf else ""
         status = _TRADE_STATUS_LABELS.get(tr.status, tr.status)
@@ -132,7 +148,7 @@ def format_active_trades_html(trades: List[Any], latest_analysis: Dict[str, Any]
             card = f"\n  <a href=\"{html.escape(tr.card_url, quote=True)}\">Карточка сделки</a>"
         lines.append(
             f"• <b>{html.escape(tr.display_name)}</b> — <b>{'LONG' if tr.direction == 1 else 'SHORT'}</b>{tf_s} · {status}\n"
-            f"  Вход: <code>{fmt_asset_price(tr.asset, tr.entry_price)}</code> | Сейчас: <code>{fmt_asset_price(tr.asset, cur_p)}</code> (<b>{cur_r:+.2f}R</b>)\n"
+            f"  Вход: <code>{fmt_asset_price(tr.asset, tr.entry_price)}</code> | Сейчас: {now_txt}\n"
             f"  Стоп: <code>{stop}</code> | TP: <code>{fmt_asset_price(tr.asset, tr.tp1)}</code> / <code>{fmt_asset_price(tr.asset, tr.tp2)}</code> / <code>{fmt_asset_price(tr.asset, tr.tp3)}</code>{card}"
         )
     return "\n".join(lines)
@@ -164,6 +180,8 @@ class ICTBotService:
         self._update_offset = 0
         self.bot_username: str = ""
         self.latest_analysis: Dict[str, FullICTAnalysis] = {}
+        self.latest_analysis_ts: Dict[str, float] = {}
+        self.latest_quotes: Dict[str, tuple] = {}
         self._last_signal_m15_ts: Dict[str, int] = {}
         self._seeded_assets: set[str] = set()
         self._pending_alert_asset: Dict[int, str] = {}
@@ -388,7 +406,31 @@ class ICTBotService:
             data = fetch_crypto_asset(asset)
         analysis = analyze_ict_full(data)
         self.latest_analysis[analysis.data.asset] = analysis
+        self.latest_analysis_ts[analysis.data.asset] = time.time()
         return analysis
+
+    def _refresh_active_trades_quotes(self, trades) -> Dict[str, float]:
+        """Быстро подтянуть текущую спот-цену по активным сделкам (кэш 30 с)."""
+        now = time.time()
+        out: Dict[str, float] = {}
+        for tr in trades:
+            asset = (getattr(tr, "asset", "") or "").upper()
+            if not asset or asset in out:
+                continue
+            cached = self.latest_quotes.get(asset)
+            if cached and (now - cached[1]) <= 30.0:
+                out[asset] = cached[0]
+                continue
+            try:
+                px = fetch_crypto_last_price(asset)
+            except Exception:
+                px = None
+            if px and px > 0:
+                self.latest_quotes[asset] = (px, now)
+                out[asset] = px
+            elif cached:
+                out[asset] = cached[0]
+        return out
 
     def _process_analysis_signals(
         self,
@@ -813,8 +855,9 @@ class ICTBotService:
             if not trades:
                 self.send_text(chat_id, "📌 Активных сделок сейчас нет. Бот сканирует рынки каждую минуту.", reply_markup=kb)
                 return
+            quotes = self._refresh_active_trades_quotes(trades)
             btns = [[{"text": f"✖ Снять {tr.asset}", "callback_data": f"close:{tr.asset}"}] for tr in trades]
-            self.send_text(chat_id, format_active_trades_html(trades, self.latest_analysis), reply_markup={"inline_keyboard": btns})
+            self.send_text(chat_id, format_active_trades_html(trades, self.latest_analysis, quotes=quotes), reply_markup={"inline_keyboard": btns})
             return
 
         if low == "/signal" or "Сигнал" in text:

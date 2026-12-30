@@ -340,6 +340,27 @@ def normalize_coin_query(query: str) -> Tuple[str, str, str]:
     return raw, f"{raw}-USDT", f"{raw}USDT"
 
 
+def fetch_crypto_last_price(query: str) -> Optional[float]:
+    """Быстрая последняя цена спота по тикеру (BingX Spot, резерв Binance Spot)."""
+    try:
+        _raw, bx_sym, bn_sym = normalize_coin_query(query)
+    except ValueError:
+        return None
+    try:
+        bars = _fetch_bingx_spot(bx_sym, "1m", 2)
+        if bars:
+            return float(bars[-1].close)
+    except Exception:
+        pass
+    try:
+        bars = _fetch_binance_spot(bn_sym, "1m", 2)
+        if bars:
+            return float(bars[-1].close)
+    except Exception:
+        pass
+    return None
+
+
 def fetch_crypto_asset(query: str) -> ICTAssetData:
     """Синхронизированные котировки любой USDT-монеты по тикеру; SMT — BTC (для BTC — ETH)."""
     base, bx_sym, bn_sym = normalize_coin_query(query)

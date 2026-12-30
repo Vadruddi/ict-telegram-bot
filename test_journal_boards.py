@@ -111,6 +111,16 @@ class BoardRenderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             jb.replace_managed(jb.BOARD_START + "x", "y")
 
+    def test_replace_managed_collapses_duplicate_blocks(self):
+        one = jb.replace_managed("", "старый")
+        dup = one + "\n" + jb.replace_managed("", "ещё")
+        out = jb.replace_managed(dup, "новый")
+        self.assertEqual(out.count(jb.BOARD_START), 1)
+        self.assertEqual(out.count(jb.BOARD_END), 1)
+        self.assertIn("новый", out)
+        self.assertNotIn("старый", out)
+        self.assertNotIn("ещё", out)
+
     def test_active_board_shows_stop_and_profit(self):
         text = jb.render_active([_active_row()])
         self.assertIn("UNI (USDT)", text)

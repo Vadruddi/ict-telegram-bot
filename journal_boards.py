@@ -394,17 +394,23 @@ def build_sections(active, closed):
 
 
 def replace_managed(old, content):
-    """Insert/replace the managed block; keep any manual content outside it."""
+    """Insert/replace the managed block; keep any manual content outside it.
+
+    If the document ended up with duplicate/stale board blocks (e.g. after a
+    timeout during a concurrent update), collapse everything from the first
+    START to the last END into the fresh single block so sync self-heals.
+    """
     block = f"{BOARD_START}\n\n{content.strip()}\n\n{BOARD_END}\n"
     old = str(old or "")
-    if BOARD_START not in old and BOARD_END not in old:
+    starts, ends = old.count(BOARD_START), old.count(BOARD_END)
+    if starts == 0 and ends == 0:
         if not old.strip():
             return block
         return old.rstrip() + "\n\n" + block
-    if old.count(BOARD_START) != 1 or old.count(BOARD_END) != 1:
+    if starts < 1 or ends < 1:
         raise ValueError("Ambiguous automatic board block")
     a = old.index(BOARD_START)
-    b = old.index(BOARD_END)
+    b = old.rindex(BOARD_END)
     if b < a:
         raise ValueError("Ambiguous automatic board block")
     tail = old[b + len(BOARD_END):]

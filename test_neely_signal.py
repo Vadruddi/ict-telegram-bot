@@ -34,6 +34,39 @@ class NeelySignalTests(unittest.TestCase):
         self.assertIsNone(ie._select_confirmed_setup({"M15": neo}, {"M15": na}))
         self.assertIsNone(ie._select_confirmed_setup({}, {}))
 
+    def test_hard_pattern_failure_blocks_signal_but_channeling_does_not(self):
+        p = _pat()
+        neo = N(primary_pattern=p)
+        conf = {"status": "watch", "stage": 1, "direction": 1}
+        bad = {"neely": {"confirmation": conf,
+                         "checks": [{"id": "NEELY_SIMILARITY_COMPLEXITY", "status": "fail", "hard": True}]}}
+        self.assertIsNone(ie._select_confirmed_setup({"M15": neo}, {"M15": bad}))
+        channel = {"neely": {"confirmation": conf,
+                             "checks": [{"id": "NEELY_CHANNELING", "status": "fail", "hard": True}]}}
+        self.assertEqual(ie._select_confirmed_setup({"M15": neo}, {"M15": channel})[0], "M15")
+        for status, hard in (("fail", False), ("watch", True), ("pass", True)):
+            ok = {"neely": {"confirmation": conf,
+                            "checks": [{"id": "NEELY_SIMILARITY_COMPLEXITY", "status": status, "hard": hard}]}}
+            self.assertEqual(ie._select_confirmed_setup({"M15": neo}, {"M15": ok})[0], "M15")
+        # next TF without failures is chosen when the preferred one is invalid
+        good = {"neely": {"confirmation": {"status": "watch", "stage": 1, "direction": -1}}}
+        setup = ie._select_confirmed_setup({"M15": neo, "H1": neo}, {"M15": bad, "H1": good})
+        self.assertEqual(setup[0], "H1")
+        self.assertEqual(setup[5], -1)
+
+    def test_adaptation_is_labelled_as_non_formal(self):
+        data = N(asset="XAUUSD", display_name="Золото", last_price=100.0, futures_price=None, futures_source_label="")
+        cfg = {"risk_percent": 1.0, "crypto_risk_usd": 30.0, "gold_deposit_usd": 1000.0}
+        s = ie._build_neely_signal(
+            data, cfg, "M15", _pat(inval=99.0),
+            {"ruleId": "R", "detail": "D", "adaptationIds": ["ADAPTATION_COMPLEX_TERMINAL_TAIL"]},
+            "watch", 1, 1, 100.0, 1.0, 0.05,
+        )
+        self.assertIsNotNone(s)
+        self.assertTrue(any("не формальное правило Нили" in c for c in s.wave_confirmations))
+        # buffer is printed with asset precision
+        self.assertIn("буфер 0.15", s.stop_basis_ru)
+
     def test_signal_levels_from_pattern_extreme_both_sides(self):
         data = N(asset="XAUUSD", display_name="Золото", last_price=100.0, futures_price=None, futures_source_label="")
         cfg = {"risk_percent": 1.0, "crypto_risk_usd": 30.0, "gold_deposit_usd": 1000.0}

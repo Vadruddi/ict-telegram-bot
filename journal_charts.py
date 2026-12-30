@@ -13,6 +13,7 @@ FRAMES = {"288m":17280, "H4":14400, "H1":3600, "M15":900, "M5":300}
 NATIVE = {
     "288m":("288m","m15",38), "H4":("h4","h1",44),
     "H1":("h1","m5",44), "M15":("m15","m1",44),
+    "M5":("m5","m1",44),
 }
 # Период сигнального ТФ в секундах (старший -> младший).
 SIGNAL_TF_SECONDS = {"D1":86400, "288m":17280, "H4":14400, "H1":3600, "M15":900, "M5":300}
@@ -23,11 +24,18 @@ def normalize_signal_tf(value):
     if not raw:
         return ""
     token = raw.split()[0].upper().replace("М", "M")
-    if token in SIGNAL_TF_SECONDS:
-        return token
-    if token in ("288",):
+    if token in ("288", "288M"):
         return "288m"
+    for key in SIGNAL_TF_SECONDS:
+        if key.upper() == token:
+            return key
     return token
+
+
+def format_price(asset, price):
+    """Цена с точностью актива (как в Telegram-сигналах и ict_engine._fmt_p)."""
+    from ict_engine import price_decimals
+    return f"{float(price):.{price_decimals(asset, float(price))}f}"
 
 
 def frames_for_signal(sig):
@@ -209,6 +217,9 @@ def render_chart(frame,sig,method,source,*,stop=None):
     p=[v for b in bars for v in (b.low,b.high)]+list(levels.values())
     lo=min(p); hi=max(p)
     if lo<=0: raise ValueError("Nonpositive chart price")
+    from ict_engine import price_decimals
+    dec=max(price_decimals(sig.asset, v) for v in p)
+    def fp(value): return f"{float(value):.{dec}f}"
     ymin,ymax=math.log2(lo),math.log2(hi)
     pad=max((ymax-ymin)*.075,.0015)
     ymin-=pad; ymax+=pad
@@ -218,7 +229,7 @@ def render_chart(frame,sig,method,source,*,stop=None):
         yy=top+j*(bottom-top)/6
         pp=2**(ymax-j*(ymax-ymin)/6)
         draw.line((left,yy,right,yy),fill=grid,width=1)
-        draw.text((left-8,yy),f"{pp:.2f}",font=small,fill=faint,anchor="rm")
+        draw.text((left-8,yy),fp(pp),font=small,fill=faint,anchor="rm")
     tick_indices=sorted(set(round(i*(len(bars)-1)/5) for i in range(6)))
     for i in tick_indices:
         xx=x(i); draw.line((xx,top,xx,bottom),fill=grid,width=1)
@@ -250,7 +261,7 @@ def render_chart(frame,sig,method,source,*,stop=None):
         if inside(price):
             yy=y(price)
             for xx in range(left,int(sx),24): draw.line((xx,yy,min(xx+6,sx),yy),fill="#8da8e8",width=1)
-            draw.text((left+8,yy-5),f"{label}: {price:.2f}",font=small,fill="#b1c6ff",
+            draw.text((left+8,yy-5),f"{label}: {fp(price)}",font=small,fill="#b1c6ff",
                       stroke_width=2,stroke_fill="#101826",anchor="ls")
     for ts,price,label in frame.labels:
         if visible(ts) and inside(price):
@@ -264,7 +275,7 @@ def render_chart(frame,sig,method,source,*,stop=None):
     for key,col,txt in tags:
         yy=y(levels[key])
         for xx in range(left,right,18): draw.line((xx,yy,min(xx+10,right),yy),fill=col,width=2)
-        pos.append((yy,col,f"{txt}  {levels[key]:.2f}"))
+        pos.append((yy,col,f"{txt}  {fp(levels[key])}"))
     pos.sort()
     cursor=top-34
     rows=[]
@@ -284,9 +295,9 @@ def render_chart(frame,sig,method,source,*,stop=None):
     if stop:
         hit = stop["exit_price"]
         draw.ellipse((sx-7,y(hit)-7,sx+7,y(hit)+7),fill=red,outline=fg,width=2)
-        summary=f"STOP observed {dts} MSK  |  Exit {hit:.2f}  |  {stop['pnl']:+.2f}R"
+        summary=f"STOP observed {dts} MSK  |  Exit {fp(hit)}  |  {stop['pnl']:+.2f}R"
     draw.text((32,929),summary,font=sub,fill=fg)
-    footer=("Futures SL (bot): "+f"{fut:.2f}"+" • separate price basis; not plotted on source chart" if fut is not None
+    footer=("Futures SL (bot): "+format_price(sig.asset, fut)+" • separate price basis; not plotted on source chart" if fut is not None
             else "No separate futures stop published by bot.")
     draw.text((32,966),footer,font=normal,fill=faint)
     out=io.BytesIO(); im.save(out,format="PNG");return out.getvalue()

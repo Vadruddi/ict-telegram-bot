@@ -67,6 +67,23 @@ class ChartTests(unittest.TestCase):
         for tf, expected in cases.items():
             s.entry_timeframe=tf
             self.assertEqual(ch.frames_for_signal(s), expected, tf)
+    def test_m5_signal_uses_native_wave_report(self):
+        point=N(time_unit=1,timestamp=1799999900,price=100)
+        chart=N(points=[point],monowaves=[])
+        report=N(primary_pattern=N(name_ru="Трендовый Импульс",labels=[(1,100,":5")]))
+        data=N(asset="SUIUSDT",source_label="test",bars_m5=bars(30,300),bars_m1=[])
+        s=sig(); s.asset="SUIUSDT"; s.entry_timeframe="M5 (закрытая свеча, подтверждение Нили)"
+        frames=ch.capture_frames(N(data=data,neo_m5=report,chart_m5=chart),s)
+        self.assertEqual([f.name for f in frames],["M5"])
+        self.assertEqual(frames[0].labels,[(1799999900,100.,":5")])
+        self.assertEqual(frames[0].note,"Трендовый Импульс")
+    def test_price_format_uses_asset_precision(self):
+        self.assertEqual(ch.format_price("BANKUSDT",0.0172),"0.01720")
+        self.assertEqual(ch.format_price("SUIUSDT",0.5493),"0.54930")
+        self.assertEqual(ch.format_price("ALGOUSDT",0.1118),"0.11180")
+        self.assertEqual(ch.format_price("BTCUSDT",103.0),"103.0")
+        self.assertEqual(ch.format_price("ETHUSDT",1572.13),"1572.13")
+        self.assertEqual(ch.format_price("HOMEUSDT",0.0165),"0.01650")
     def test_capture_frames_m5_signal_has_only_m5(self):
         data=N(asset='BTCUSDT',source_label='test',bars_m5=bars(30,300),bars_m15=[],bars_h1=[],
                bars_h4=[],bars_288m=[],bars_m1=[])
@@ -113,10 +130,28 @@ class JournalTests(unittest.TestCase):
         self.assertEqual(yj.signal_title('ICT',s),'ICT · UNI-USDT · Long · 2027-01-15T08:00Z')
     def test_signal_body_lists_futures_tp_levels(self):
         body=yj.signal_body('ICT',sig(1),N(data=N(source_label='spot')))
-        self.assertIn("SL 102.00 · TP1 106.00 · TP2 108.00 · TP3 110.00",body)
+        self.assertIn("SL 102.0 · TP1 106.0 · TP2 108.0 · TP3 110.0",body)
         old=sig(1); del old.futures_tp1
         legacy=yj.signal_body('ICT',old,N(data=N(source_label='spot')))
         self.assertIn("TP — спотовые",legacy)
+    def test_signal_body_keeps_precision_of_cheap_assets_and_basis(self):
+        s=sig(-1)
+        s.asset='BANKUSDT'; s.entry_price=0.0172; s.stop_loss=0.0178
+        s.tp1=0.0166; s.tp2=0.0160; s.tp3=0.0154
+        s.futures_stop_loss=0.0178; s.futures_tp1=0.0166; s.futures_tp2=0.0160; s.futures_tp3=0.0154
+        s.futures_basis=-4e-06
+        body=yj.signal_body('ICT',s,N(data=N(source_label='spot')))
+        self.assertIn("| Entry | 0.01720 | — |",body)
+        self.assertIn("| Stop Loss | 0.01780 | −1 |",body)
+        self.assertIn("| TP1 | 0.01660 | 1.00 |",body)
+        self.assertIn("SL 0.01780 · TP1 0.01660 · TP2 0.01600 · TP3 0.01540",body)
+        self.assertIn("базис -0.000004",body)
+        self.assertNotIn("0.02",body)
+        self.assertNotIn("e-0",body)
+    def test_signal_body_has_no_false_m5_note(self):
+        s=sig(1); s.entry_timeframe="H1 (закрытая свеча, подтверждение Нили)"
+        body=yj.signal_body('ICT',s,N(data=N(source_label='spot')))
+        self.assertNotIn("нет исходной волновой разметки",body)
     def test_missing_tf_section_is_created_under_root(self):
         api=Mock(); api.call.side_effect=[{'data':[]},
             {'data':{'id':'r','title':'OpenWawes','parentDocumentId':None,'collectionId':'c'}},

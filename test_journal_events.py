@@ -124,10 +124,31 @@ class TimeframeRoutingTests(unittest.TestCase):
         self.assertIn("### M15", joined)
         self.assertNotIn("### M5", joined)
 
+    def test_288m_signal_skips_duplicate_288m_frame_with_original(self):
+        s = sig()
+        s.asset = "UNIUSDT"
+        s.entry_timeframe = "288m (закрытая свеча, подтверждение Нили)"
+        cfg = ("token", "base", ROOT, "p_def", {"storage"}, {"288m": "p_288"})
+        api, calls = _api({"p_288": "Статистика 288m"})
+        f288 = ch.Frame("288m", 17280, bars(20, 17280), [], [], [], [], "demo")
+        h1 = ch.Frame("H1", 3600, bars(20, 3600), [], [], [], [], "demo")
+        with patch.object(yj, "YonoteAPI", return_value=api), \
+             patch.object(ch, "capture_frames", return_value=[f288, h1]), \
+             patch.object(ch, "render_chart", return_value=b"png"), \
+             patch.object(yj, "upload_png", return_value="https://example/image"):
+            result = yj.publish_signal("ICT", s, N(data=N(source_label="spot")), cfg, original_png=b"orig")
+        self.assertEqual(result, "created, 2 charts")
+        appended = "\n".join(p["text"] for ep, p in calls if ep == "documents.update" and p.get("append"))
+        self.assertIn("Оригинальный график бота", appended)
+        self.assertIn("### H1", appended)
+        self.assertNotIn("### 288m", appended)
+
     def test_signal_tf_extraction(self):
         self.assertEqual(yj.normalize_tf("D1 (закрытая свеча)"), "D1")
         self.assertEqual(yj.normalize_tf("288m (закрытая свеча)"), "288m")
         self.assertEqual(yj.normalize_tf("288"), "288m")
+        self.assertEqual(ch.normalize_signal_tf("288m (закрытая свеча)"), "288m")
+        self.assertEqual(ch.normalize_signal_tf("M5 (закрытая свеча, подтверждение Нили)"), "M5")
 
 
 class TradeEventTests(unittest.TestCase):

@@ -165,12 +165,43 @@ def _format_position_size(
 
 _SIGNAL_TF_ORDER = ("M5", "M15", "H1", "H4", "288m", "D1")
 
+# Нарушение канала 0–2 сдвигает вывод о конце волны 2 (MEW 5-9/5-10), но не отменяет
+# уже сформированный паттерн; это информационная проверка, а не гейт для сигнала.
+_CHANNELING_SHIFT_RULES = {"NEELY_CHANNELING", "ELLIOTT_CHANNELING"}
+
+_ADAPTATION_NOTES_RU = {
+    "ADAPTATION_CONFIRMATION_BAR_CLOSE": "стадии подтверждения оцениваются по закрытию свечей после финального пивота",
+    "ADAPTATION_COMPLEX_TERMINAL_TAIL": "терминальная стандартная коррекция сложного паттерна представлена последними тремя чередующимися ногами; внутренняя структура стандартной коррекции не проверена",
+    "ADAPTATION_STAGE2_LEVEL_BY_EXTENSION": "уровень стадии 2 выбран по типу растяжения импульса",
+    "ADAPTATION_STAGE_DEADLINE_STRICT": "стадия 2 треугольника: строгий дедлайн <50% длительности треугольника",
+    "ADAPTATION_POST_G_PROXY": "пост-подтверждение диаметрика/симметрика оценено по свингам (прокси)",
+    "ADAPTATION_ZIGZAG_VARIATION_CONFIRMATION": "подтверждение вариации зигзага (усечённый/удлинённый)",
+    "ADAPTATION_TERMINAL_HOLD_CLOSE": "удержание экстремума терминала оценено по закрытиям свечей",
+}
+
+
+def _hard_pattern_failures(params: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Жёсткие (rule) нарушения правил паттерна по wave_params; каналирование только сдвигает вывод."""
+    out: List[Dict[str, Any]] = []
+    for grp in ("elliott", "neely"):
+        for check in ((params or {}).get(grp) or {}).get("checks") or []:
+            if (
+                check.get("status") == "fail"
+                and check.get("hard")
+                and check.get("id") not in _CHANNELING_SHIFT_RULES
+            ):
+                out.append(check)
+    return out
+
 
 def _select_confirmed_setup(
     neo_by_tf: Dict[str, Optional[NEoWaveReport]],
     wp_by_tf: Dict[str, Any],
 ) -> Optional[Tuple[str, Any, Dict[str, Any], str, int, int]]:
-    """Первый подтверждённый паттерн: стадия pass выше watch, затем порядок M5 -> M15 -> H1 -> H4 -> 288m -> D1."""
+    """Первый подтверждённый паттерн: стадия pass выше watch, затем порядок M5 -> M15 -> H1 -> H4 -> 288m -> D1.
+
+    Паттерн с жёстким нарушением правил Нили/Эллиотта (wave_params) сигнал не даёт.
+    """
     ranked: List[Tuple[Tuple[int, int], str, Any, Dict[str, Any], str, int, int]] = []
     for idx, tf in enumerate(_SIGNAL_TF_ORDER):
         neo = neo_by_tf.get(tf)
@@ -180,6 +211,8 @@ def _select_confirmed_setup(
         status = conf.get("status")
         stage = int(conf.get("stage") or 0)
         if pat is None or status not in ("pass", "watch") or stage < 1:
+            continue
+        if _hard_pattern_failures(params):
             continue
         direction = int(conf.get("direction") or 0) or int(getattr(pat, "expected_next_dir", 0) or 0)
         if direction not in (1, -1):
@@ -260,9 +293,9 @@ def _build_neely_signal(
     subtype = str(getattr(pattern, "subtype", "") or "")
     dir_txt = "вверх" if direction == 1 else "вниз"
     reasons = [
-        f"Подтверждение Нили ({tf}, стадия {stage}): {detail}",
+        f"Подтверждение Нили ({tf}, стадия {stage}, {rule_id}): {detail}",
         f"Паттерн {tf}: «{name_ru}»" + (f" [{subtype}]" if subtype else "") + f"; ожидаемое движение {dir_txt}.",
-        f"Стоп за экстремумом паттерна ({_fmt_p(asset, inval)}) с буфером {buffer:.2f}.",
+        f"Стоп за экстремумом паттерна ({_fmt_p(asset, inval)}) с буфером {_fmt_p(asset, buffer)}.",
         "Цели: 1R / 2R / 3R от входа.",
     ]
     confirmations = [
@@ -270,6 +303,9 @@ def _build_neely_signal(
         f"Паттерн {tf}: {name_ru} (оценка {score:.0f}/100)",
         f"Стадия подтверждения: {stage} ({'завершено' if status == 'pass' else 'в процессе, ждём вторую стадию'})",
     ]
+    for aid in conf.get("adaptationIds") or []:
+        note = _ADAPTATION_NOTES_RU.get(aid) or (WAVE_RULES.get(aid) or {}).get("title") or aid
+        confirmations.append(f"Адаптация {aid} (не формальное правило Нили): {note}.")
     sig_id = f"NEELY_{asset}_{'L' if direction == 1 else 'S'}_{int(time.time())}"
     labels_key = ",".join(str(x) for x in (getattr(pattern, "labels", None) or []))
     raw_setup = "|".join([
@@ -307,7 +343,7 @@ def _build_neely_signal(
         futures_basis=fut_basis,
         futures_source_label=fut_src,
         tp_mode=3,
-        stop_basis_ru=f"за экстремумом паттерна ({tf}) + буфер {buffer:.2f}",
+        stop_basis_ru=f"за экстремумом паттерна ({tf}) + буфер {_fmt_p(asset, buffer)}",
         setup_key=setup_key,
     )
 

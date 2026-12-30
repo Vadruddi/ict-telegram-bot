@@ -250,8 +250,19 @@ def _markdown(value):
     return s.replace("\\","\\\\").replace("<","&lt;").replace(">","&gt;").replace("|","\\|").replace("[","\\[").replace("]","\\]")
 
 
+def _fmt_basis(value):
+    try:
+        v=float(value)
+    except (TypeError,ValueError):
+        return _markdown(value)
+    if not v:
+        return "0"
+    s=f"{v:.8f}".rstrip("0").rstrip(".")
+    return "0" if s in ("","-0") else s
+
+
 def signal_body(method,sig,analysis):
-    from journal_charts import signal_levels,target_rr,MSK
+    from journal_charts import signal_levels,target_rr,format_price,MSK
     levels=signal_levels(sig)
     rr=target_rr(levels)
     stamp=dt.datetime.fromtimestamp(sig.created_ts,MSK).strftime("%d.%m.%Y %H:%M:%S MSK")
@@ -264,15 +275,15 @@ def signal_body(method,sig,analysis):
            "", "| Уровень (источник анализа / спот) | Цена | R |","| --- | ---: | ---: |"]
     for k,label,r in (("entry","Entry","—"),("sl","Stop Loss","−1"),("tp1","TP1",f"{rr[0]:.2f}"),
                      ("tp2","TP2",f"{rr[1]:.2f}"),("tp3","TP3",f"{rr[2]:.2f}")):
-        lines.append(f"| {label} | {levels[k]:.2f} | {r} |")
+        lines.append(f"| {label} | {format_price(sig.asset,levels[k])} | {r} |")
     fut=getattr(sig,"futures_stop_loss",None)
     if fut is not None:
         ftps=[getattr(sig,k,None) for k in ("futures_tp1","futures_tp2","futures_tp3")]
         if all(v is not None for v in ftps):
-            tp_txt=f"TP1 {ftps[0]:.2f} · TP2 {ftps[1]:.2f} · TP3 {ftps[2]:.2f}"
+            tp_txt=f"TP1 {format_price(sig.asset,ftps[0])} · TP2 {format_price(sig.asset,ftps[1])} · TP3 {format_price(sig.asset,ftps[2])}"
         else:
             tp_txt="TP — спотовые"
-        lines.append(f"\n**Фьючерсные уровни из сигнала:** SL {fut:.2f} · {tp_txt} ({_markdown(sig.futures_source_label)}); базис {_markdown(sig.futures_basis)}. В таблице — спотовые уровни источника анализа; фьючерсные сдвинуты на базис.")
+        lines.append(f"\n**Фьючерсные уровни из сигнала:** SL {format_price(sig.asset,fut)} · {tp_txt} ({_markdown(sig.futures_source_label)}); базис {_fmt_basis(sig.futures_basis)}. В таблице — спотовые уровни источника анализа; фьючерсные сдвинуты на базис.")
     lines.extend(["", f"R:R по боту: {sig.rr_ratio}:1. Значения R в таблице рассчитаны по спотовым уровням.",
                   f"Риск по боту: ${sig.risk_usd}; объём: {_markdown(sig.position_size_label)}.",
                   f"Оценка: {sig.confidence_score}/100", f"Стратегия: {_markdown(setup)}",
@@ -282,7 +293,7 @@ def signal_body(method,sig,analysis):
     if normalize_tf(getattr(sig,"entry_timeframe",""))=="D1":
         charts_note="Только D1 (оригинальный график бота) и H4; графики исполнения фьючерса не подменяют спот."
     else:
-        charts_note="Только таймфрейм сигнала и младшие ТФ; графики исполнения фьючерса не подменяют спот. M5: нет исходной волновой разметки."
+        charts_note="Только таймфрейм сигнала и младшие ТФ; графики исполнения фьючерса не подменяют спот."
     lines.extend(["", "## Графики на момент сигнала", charts_note])
     return "\n\n".join(lines[:6])+"\n"+"\n".join(lines[6:])
 

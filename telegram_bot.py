@@ -424,6 +424,9 @@ class ICTBotService:
                         entry_kb = self._build_bingx_entry_keyboard(sig, analysis)
                         self.broadcast_text(msg_html, reply_markup=entry_kb)
             else:
+                # Ночью сигнал не отправляем и запоминаем как обработанный,
+                # чтобы он не «выстрелил» утром при включении активных часов.
+                mark_setup_seen(setup_key, asset)
                 self.log(f"Ночной тихий режим: пропущен новый вход по {sig.asset}.")
 
     def scan_once(self) -> None:

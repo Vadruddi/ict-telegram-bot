@@ -57,5 +57,60 @@ class JournalNewSignalTests(unittest.TestCase):
         self.assertEqual(out, chart)
 
 
+class QuietModeTests(unittest.TestCase):
+    def setUp(self):
+        with patch.object(tb, "init_db"):
+            self.svc = tb.ICTBotService(log_callback=lambda m: None)
+        self.sig = N(
+            setup_key="setup-q",
+            signal_id="NEELY_HOMEUSDT_S_1",
+            asset="HOMEUSDT",
+            entry_timeframe="H4 (закрытая свеча, подтверждение Нили)",
+        )
+        self.analysis = N(signal=self.sig, closed_m15_ts=0)
+
+    def test_quiet_mode_marks_seen_and_does_not_send_or_register(self):
+        self.svc._seeded_assets.add("HOMEUSDT")
+        with patch.object(tb, "evaluate_trade_management", return_value=[]), \
+             patch.object(tb, "evaluate_price_alerts", return_value=[]), \
+             patch.object(tb, "is_setup_seen", return_value=False), \
+             patch.object(tb, "can_open_new_signal", return_value=True), \
+             patch.object(tb, "mark_setup_seen") as mark, \
+             patch.object(tb, "register_new_signal") as reg, \
+             patch.object(tb, "enqueue_signal") as enq, \
+             patch.object(self.svc, "broadcast_text") as bt, \
+             patch.object(self.svc, "broadcast_photo_and_text") as bp:
+            self.svc._process_analysis_signals(
+                self.analysis, "HOMEUSDT", {}, True, False, strict_fresh_bar=False)
+        mark.assert_called_once_with("setup-q", "HOMEUSDT")
+        reg.assert_not_called()
+        enq.assert_not_called()
+        bt.assert_not_called()
+        bp.assert_not_called()
+
+    def test_suppressed_quiet_signal_does_not_fire_when_hours_open(self):
+        seen = set()
+        self.svc._seeded_assets.add("HOMEUSDT")
+
+        def fake_mark(key, asset):
+            seen.add(key)
+
+        with patch.object(tb, "evaluate_trade_management", return_value=[]), \
+             patch.object(tb, "evaluate_price_alerts", return_value=[]), \
+             patch.object(tb, "is_setup_seen", side_effect=lambda k: k in seen), \
+             patch.object(tb, "can_open_new_signal", return_value=True), \
+             patch.object(tb, "mark_setup_seen", side_effect=fake_mark), \
+             patch.object(self.svc, "_journal_new_signal") as journal, \
+             patch.object(self.svc, "broadcast_text") as bt, \
+             patch.object(self.svc, "broadcast_photo_and_text") as bp:
+            self.svc._process_analysis_signals(
+                self.analysis, "HOMEUSDT", {}, True, False, strict_fresh_bar=False)
+            self.svc._process_analysis_signals(
+                self.analysis, "HOMEUSDT", {}, True, True, strict_fresh_bar=False)
+        journal.assert_not_called()
+        bt.assert_not_called()
+        bp.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

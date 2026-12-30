@@ -112,5 +112,43 @@ class QuietModeTests(unittest.TestCase):
         bp.assert_not_called()
 
 
+class ActiveTradesButtonTests(unittest.TestCase):
+    def test_keyboard_has_active_trades_button(self):
+        flat = [b["text"] for row in tb.build_main_keyboard("H1")["keyboard"] for b in row]
+        self.assertIn(tb.TRADES_BUTTON, flat)
+
+    def test_format_active_trades_uses_live_price_status_and_card(self):
+        tr = N(
+            asset="UNIUSDT", display_name="UNI (USDT)", direction=-1,
+            entry_price=4.6, initial_stop=4.858, current_stop=4.6,
+            tp1=4.342, tp2=4.084, tp3=3.826, status="TP1_BE",
+            entry_timeframe="D1 (закрытая свеча)", card_url="https://yn.example/doc/uni",
+            last_price=4.7,
+        )
+        html = tb.format_active_trades_html([tr], {"UNIUSDT": N(data=N(last_price=4.5))})
+        self.assertIn("TP1 взят · стоп в БУ", html)
+        self.assertIn("(БУ)", html)
+        self.assertIn("4.500", html)
+        self.assertIn("+0.39R", html)
+        self.assertIn("https://yn.example/doc/uni", html)
+
+
+class CloudEnvTests(unittest.TestCase):
+    def test_quiet_mode_env_enables_24_7_and_hours(self):
+        import config, main, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            old = config.SETTINGS_PATH
+            config.SETTINGS_PATH = Path(d) / "settings.json"
+            try:
+                with patch.dict("os.environ", {"QUIET_MODE_ENABLED": "0", "ACTIVE_HOUR_START": "9", "ACTIVE_HOUR_END": "21"}):
+                    main._apply_cloud_env()
+                cfg = config.load_settings()
+                self.assertFalse(cfg["quiet_mode_enabled"])
+                self.assertEqual(cfg["active_hour_start"], 9)
+                self.assertEqual(cfg["active_hour_end"], 21)
+            finally:
+                config.SETTINGS_PATH = old
+
+
 if __name__ == "__main__":
     unittest.main()

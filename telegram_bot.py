@@ -63,6 +63,7 @@ BOT_MENU_COMMANDS: List[Dict[str, str]] = [
     {"command": "eth", "description": "Эфир: волновой разбор Нили"},
     {"command": "coin", "description": "Другая монета: волновой разбор по тикеру"},
     {"command": "top", "description": "Топ-30 монет по объёму за 24ч и статус сканера"},
+    {"command": "trades", "description": "Активные сделки: текущий статус, цена и P/L"},
     {"command": "help", "description": "Памятка: правила Нили"},
 ]
 
@@ -70,6 +71,12 @@ TIMEFRAMES: Tuple[str, ...] = ("D1", "H4", "H1", "M15", "M5")
 DEFAULT_TF = "H1"
 COIN_BUTTON = "🔎 Другая монета"
 TOP_BUTTON = "📡 Топ-30"
+TRADES_BUTTON = "📌 Активные сделки"
+_TRADE_STATUS_LABELS = {
+    "OPEN": "Открыта",
+    "TP1_BE": "TP1 взят · стоп в БУ",
+    "TP2_LOCKED": "TP2 взят · стоп на TP1",
+}
 
 
 def match_timeframe(text: str) -> Optional[str]:
@@ -83,7 +90,7 @@ def build_main_keyboard(selected_tf: str = DEFAULT_TF) -> Dict[str, Any]:
         "keyboard": [
             [{"text": "₿ Биткоин"}, {"text": "🔷 Эфир"}, {"text": COIN_BUTTON}],
             tf_row,
-            [{"text": TOP_BUTTON}],
+            [{"text": TRADES_BUTTON}, {"text": TOP_BUTTON}],
         ],
         "resize_keyboard": True,
         "is_persistent": True,
@@ -103,6 +110,32 @@ def asset_title(asset: str) -> str:
     if asset == "BTCUSDT":
         return "₿ Биткоин (BTC-USDT)"
     return f"{asset[:-4] if asset.endswith('USDT') else asset} (USDT)"
+
+
+def format_active_trades_html(trades: List[Any], latest_analysis: Dict[str, Any]) -> str:
+    lines = ["📌 <b>АКТИВНЫЕ СДЕЛКИ (ВОЛНЫ НИЛИ):</b>", ""]
+    for tr in trades:
+        cur_a = latest_analysis.get(tr.asset)
+        if cur_a is not None:
+            cur_p = float(cur_a.data.last_price)
+        else:
+            cur_p = float(tr.last_price or tr.entry_price)
+        cur_r = ((cur_p - tr.entry_price) * tr.direction) / max(abs(tr.entry_price - tr.initial_stop), 1e-8)
+        tf = (tr.entry_timeframe or "").split(" ")[0] if tr.entry_timeframe else ""
+        tf_s = f" · {html.escape(tf)}" if tf else ""
+        status = _TRADE_STATUS_LABELS.get(tr.status, tr.status)
+        stop = fmt_asset_price(tr.asset, tr.current_stop)
+        if tr.status == "TP1_BE" and abs(tr.current_stop - tr.entry_price) < 1e-9:
+            stop += " (БУ)"
+        card = ""
+        if tr.card_url:
+            card = f"\n  <a href=\"{html.escape(tr.card_url, quote=True)}\">Карточка сделки</a>"
+        lines.append(
+            f"• <b>{html.escape(tr.display_name)}</b> — <b>{'LONG' if tr.direction == 1 else 'SHORT'}</b>{tf_s} · {status}\n"
+            f"  Вход: <code>{fmt_asset_price(tr.asset, tr.entry_price)}</code> | Сейчас: <code>{fmt_asset_price(tr.asset, cur_p)}</code> (<b>{cur_r:+.2f}R</b>)\n"
+            f"  Стоп: <code>{stop}</code> | TP: <code>{fmt_asset_price(tr.asset, tr.tp1)}</code> / <code>{fmt_asset_price(tr.asset, tr.tp2)}</code> / <code>{fmt_asset_price(tr.asset, tr.tp3)}</code>{card}"
+        )
+    return "\n".join(lines)
 
 
 def _trader_now(cfg: Optional[Dict[str, Any]] = None) -> datetime.datetime:
@@ -775,25 +808,13 @@ class ICTBotService:
             self.send_text(chat_id, stats_html, reply_markup=skb)
             return
 
-        if low == "/trades" or "Сделки" in text:
+        if low == "/trades" or "сделки" in low:
             trades = get_active_trades()
             if not trades:
                 self.send_text(chat_id, "📌 Активных сделок сейчас нет. Бот сканирует рынки каждую минуту.", reply_markup=kb)
                 return
-            lines = ["📌 <b>АКТИВНЫЕ СДЕЛКИ (ВОЛНЫ НИЛИ):</b>\n"]
-            btns = []
-            for tr in trades:
-                cur_a = self.latest_analysis.get(tr.asset)
-                cur_p = cur_a.data.last_price if cur_a else tr.entry_price
-                cur_r = ((cur_p - tr.entry_price) * tr.direction) / max(abs(tr.entry_price - tr.initial_stop), 1e-8)
-                fp = (lambda v, a=tr.asset: fmt_asset_price(a, v))
-                lines.append(
-                    f"• <b>{html.escape(tr.display_name)}</b> — <b>{'LONG' if tr.direction == 1 else 'SHORT'}</b>\n"
-                    f"  Вход: <code>{fp(tr.entry_price)}</code> | Сейчас: <code>{fp(cur_p)}</code> (<b>{cur_r:+.2f}R</b>)\n"
-                    f"  Стоп: <code>{fp(tr.current_stop)}</code> | TP: <code>{fp(tr.tp1)}</code> / <code>{fp(tr.tp2)}</code> / <code>{fp(tr.tp3)}</code>\n"
-                )
-                btns.append([{"text": f"✖ Снять {tr.asset}", "callback_data": f"close:{tr.asset}"}])
-            self.send_text(chat_id, "\n".join(lines), reply_markup={"inline_keyboard": btns})
+            btns = [[{"text": f"✖ Снять {tr.asset}", "callback_data": f"close:{tr.asset}"}] for tr in trades]
+            self.send_text(chat_id, format_active_trades_html(trades, self.latest_analysis), reply_markup={"inline_keyboard": btns})
             return
 
         if low == "/signal" or "Сигнал" in text:
@@ -847,7 +868,7 @@ class ICTBotService:
                 "1️⃣ <b>Что считает бот:</b> волновая разметка Биткоина, Эфира и любой другой монеты по тикеру на D1 / H4 / H1 / M15 / M5 — импульс, терминал, плоскость, зигзаг, треугольники, диаметрик, симметрик, сложные коррекции.\n\n"
                 "2️⃣ <b>На графике:</b> волны паттерна, пунктир ожидаемого хода к цели и уровень входа после пересечения триггера (линия подтверждения / старт терминала).\n\n"
                 "3️⃣ <b>Сигналы:</b> только по подтверждённому паттерну (стадия 1+); стоп за экстремумом отмены паттерна + буфер, цели 1R / 2R / 3R (TP1/БУ → TP2 → TP3).\n\n"
-                "4️⃣ <b>Кнопки:</b> монета (₿ Биткоин / 🔷 Эфир / 🔎 Другая монета), таймфрейм (D1 / H4 / H1 / M15 / M5) и 📡 Топ-30 — список монет с наибольшим объёмом за 24ч, которые бот постоянно сканирует и по которым присылает сигналы.\n\n"
+                "4️⃣ <b>Кнопки:</b> монета (₿ Биткоин / 🔷 Эфир / 🔎 Другая монета), таймфрейм (D1 / H4 / H1 / M15 / M5), 📌 Активные сделки (текущее состояние открытых сделок) и 📡 Топ-30 — список монет с наибольшим объёмом за 24ч, которые бот постоянно сканирует и по которым присылает сигналы.\n\n"
                 "⚠️ <i>Числовые допущения — адаптации VahaWave, а не формальные правила Нили; они перечислены в wave_params.WAVE_RULES.</i>"
             )
             self.send_text(chat_id, guide, reply_markup=kb)

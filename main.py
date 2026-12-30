@@ -19,7 +19,7 @@ from typing import Optional
 
 from bingx_trader import is_configured as bingx_is_configured, is_test_mode as bingx_is_test_mode
 from chart_renderer import render_wave_chart
-from config import register_chat_id, update_setting
+from config import load_settings, register_chat_id, update_setting
 from profit_protection import format_full_digest_html, get_active_trades
 from telegram_bot import ICTBotService
 
@@ -65,6 +65,15 @@ def _apply_cloud_env() -> None:
         update_setting("bingx_auto_be", False)
     elif bx_autobe in ("1", "true", "yes", "on"):
         update_setting("bingx_auto_be", True)
+    quiet = os.environ.get("QUIET_MODE_ENABLED", "").strip().lower()
+    if quiet in ("0", "false", "no", "off"):
+        update_setting("quiet_mode_enabled", False)
+    elif quiet in ("1", "true", "yes", "on"):
+        update_setting("quiet_mode_enabled", True)
+    for ek, ck in (("ACTIVE_HOUR_START", "active_hour_start"), ("ACTIVE_HOUR_END", "active_hour_end")):
+        v = os.environ.get(ek, "").strip()
+        if v.isdigit():
+            update_setting(ck, max(0, min(23, int(v))))
 
 
 def _start_health_server(svc: ICTBotService, port: int) -> Optional[http.server.ThreadingHTTPServer]:
@@ -88,6 +97,7 @@ def _start_health_server(svc: ICTBotService, port: int) -> Optional[http.server.
                     "bot_username": svc.bot_username,
                     "uptime_sec": int(time.time() - started),
                     "active_trades": len(get_active_trades()),
+                    "quiet_mode_enabled": bool(load_settings().get("quiet_mode_enabled", True)),
                     "bingx_configured": bingx_is_configured(),
                     "bingx_mode": "VST_DEMO" if bingx_is_test_mode() else "USDT_LIVE",
                     "btcusdt_price": btc.data.last_price if btc else None,

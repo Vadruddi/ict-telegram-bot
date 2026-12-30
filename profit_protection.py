@@ -20,6 +20,13 @@ import trade_state_store as _state_store
 
 _STATE_RESTORE_LOCK = threading.Lock()
 _STATE_RESTORED = False
+_BE_FEE_OFFSET = 0.0010  # круговая комиссия BingX 0.05% вход + 0.05% выход
+
+
+def _be_stop_price(asset: str, entry: float, direction: int) -> float:
+    """Стоп в БУ с запасом на комиссию: LONG entry*(1+0.10%), SHORT entry*(1-0.10%)."""
+    raw = float(entry) * (1.0 + int(direction) * _BE_FEE_OFFSET)
+    return round(raw, price_decimals(asset, raw))
 
 
 def _restore_trades_state_once() -> None:
@@ -561,11 +568,13 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
                         rem_lbl = "50%" if is_two_tp else "2/3"
                         msg = (
                             f"🛡 <b>ВЫХОД ПО БЕЗУБЫТКУ — {html.escape(tr.display_name)}</b>\n\n"
-                            f"• Остаток позиции ({rem_lbl}) закрыт в точке БУ <code>{_fmt_p(asset, tr.current_stop)}</code>.\n"
+                            f"• Остаток позиции ({rem_lbl}) закрыт на стопе БУ (с учётом комиссии) <code>{_fmt_p(asset, tr.current_stop)}</code>.\n"
                             f"• Сделка закрыта <b>В ПЛЮСЕ</b> благодаря ранее взятому TP1!"
                         )
                         st = "BREAKEVEN_AFTER_TP1"
-                        real_r = round((0.5 * tp1_r) if is_two_tp else (tp1_r / 3.0), 2)
+                        be_r = ((tr.current_stop - tr.entry_price) * d) / risk_r
+                        tp1_weight = 0.5 if is_two_tp else (1.0 / 3.0)
+                        real_r = round(tp1_weight * tp1_r + (1.0 - tp1_weight) * be_r, 2)
                     else:
                         msg = (
                             f"✅ <b>ТРЕЙЛИНГ-СТОП В ПРИБЫЛИ — {html.escape(tr.display_name)}</b>\n\n"
@@ -586,7 +595,7 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
                     if st == "STOP_LOSS":
                         stop_extra = f"Стоп-лосс: `{_fmt_p(asset, tr.current_stop)}` (вход `{_fmt_p(asset, tr.entry_price)}`)."
                     elif st == "BREAKEVEN_AFTER_TP1":
-                        stop_extra = f"Стоп в БУ на уровне входа: `{_fmt_p(asset, tr.current_stop)}` (TP1 уже взят)."
+                        stop_extra = f"Стоп в БУ с запасом на комиссию: `{_fmt_p(asset, tr.current_stop)}` (TP1 уже взят)."
                     else:
                         stop_extra = f"Трейлинг-стоп на уровне TP1: `{_fmt_p(asset, tr.current_stop)}`."
                     save_trade_event(
@@ -666,9 +675,10 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
 
                 # 4. TP1 + ПЕРЕВОД СТОПА В БУ
                 if ((d == 1 and hi_probe >= tr.tp1) or (d == -1 and lo_probe <= tr.tp1)) and tr.status == "OPEN":
+                    be_stop = _be_stop_price(asset, tr.entry_price, d)
                     conn.execute(
                         "UPDATE active_trades SET status = 'TP1_BE', current_stop = ?, stop_set_ts = ? WHERE signal_id = ?",
-                        (tr.entry_price, time.time(), tr.signal_id),
+                        (be_stop, time.time(), tr.signal_id),
                     )
                     part1 = "<b>50%</b>" if is_two_tp else "первую <b>1/3</b>"
                     next_line = (
@@ -681,15 +691,15 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
                         f"• Цена достигла TP1 <code>{_fmt_p(asset, tr.tp1)}</code> (текущая: <code>{_fmt_p(asset, cur_p)}</code>).\n"
                         f"• <b>Действие:</b>\n"
                         f"  1) Зафиксируйте {part1} позиции.\n"
-                        f"  2) <b>Немедленно переставьте стоп-лосс в безубыток (БУ):</b> <code>{_fmt_p(asset, tr.entry_price)}</code>.\n"
+                        f"  2) <b>Немедленно переставьте стоп-лосс в безубыток (БУ):</b> <code>{_fmt_p(asset, be_stop)}</code> (+0.10% от входа — запас на комиссию).\n"
                         f"{next_line}"
                     )
                     save_trade_event(
                         conn, "ICT", tr, analysis,
                         event_type="TP1_BE", exit_price=tr.tp1, pnl=round(tp1_r, 2),
-                        stop_for_chart=tr.entry_price,
-                        extra_text=f"TP1: `{_fmt_p(asset, tr.tp1)}` · стоп переведён в БУ: `{_fmt_p(asset, tr.entry_price)}`.",
-                        bot_png=_render_journal_event_png(analysis, tr, tr.entry_price),
+                        stop_for_chart=be_stop,
+                        extra_text=f"TP1: `{_fmt_p(asset, tr.tp1)}` · стоп переведён в БУ с запасом на комиссию: `{_fmt_p(asset, be_stop)}`.",
+                        bot_png=_render_journal_event_png(analysis, tr, be_stop),
                     )
                     events.append(ProtectionEvent(tr.signal_id, asset, "TP1_BE", msg))
                     continue

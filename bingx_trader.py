@@ -30,7 +30,7 @@ from urllib.parse import urlencode
 
 import requests
 
-from config import load_settings
+from config import DB_PATH, load_settings
 
 SYMBOL_MAP: Dict[str, str] = {
     "BTCUSDT": "BTC-USDT",
@@ -41,6 +41,27 @@ SYMBOL_MAP: Dict[str, str] = {
 LIVE_BASE = "https://open-api.bingx.com"
 VST_BASE = "https://open-api-vst.bingx.com"
 ROUND_TRIP_FEE_RATE = 0.0010  # 0.05% MARKET-вход + 0.05% STOP_MARKET-выход на BingX
+LIVE_MIN_CLOSED_TRADES = 30  # реальные входы — только после 30+ закрытых сделок с плюсом по нетто
+
+
+def live_stats_gate(db_path=None) -> Tuple[bool, str]:
+    """Реальные входы разрешены только при 30+ закрытых сделках и положительном нетто-R."""
+    try:
+        from journal_boards import _load_rows, _row_net_r
+        _, closed = _load_rows(db_path or DB_PATH)
+    except Exception:
+        return False, "Не удалось проверить статистику закрытых сделок — реальный вход заблокирован."
+    n = len(closed)
+    net = sum(_row_net_r(row) for row in closed)
+    if n >= LIVE_MIN_CLOSED_TRADES and net > 0:
+        return True, ""
+    return False, (
+        "🔒 <b>Реальные входы на BingX временно отключены</b> до набора статистики.\n"
+        f"• Закрытых сделок: {n} / {LIVE_MIN_CLOSED_TRADES}\n"
+        f"• Нетто-R (комиссия 0.10%): {net:+.2f}R (нужно &gt; 0)\n\n"
+        "Бот пока копит виртуальную статистику — реальными деньгами не входим.\n"
+        "Для демо-счёта VST задайте <code>BINGX_TEST_MODE=1</code> и VST-ключи."
+    )
 
 _CONTRACT_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _CACHE_LOCK = threading.RLock()
@@ -473,6 +494,11 @@ def prepare_order_plan(rec: PendingSignalRecord) -> OrderPlan:
                 "• <code>BINGX_LEVERAGE=20</code> <i>(по умолчанию 20x, реальный счёт USDT)</i>"
             ),
         )
+
+    if not is_test_mode():
+        gate_ok, gate_reason = live_stats_gate()
+        if not gate_ok:
+            return OrderPlan(ok=False, error_ru=gate_reason)
 
     # Защита по выходным для золота (Форекс-рынок золота закрыт с Пт 22:00 до Вс 23:00 UTC)
     now_utc = datetime.datetime.now(datetime.timezone.utc)

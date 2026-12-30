@@ -168,13 +168,10 @@ def render_active(rows):
         asset = str(row.get("asset") or "")
         status = str(row.get("status") or "OPEN")
         stop = _price(asset, row.get("current_stop"))
-        try:
-            if status == "TP1_BE" and abs(float(row.get("current_stop")) - float(row.get("entry_price"))) < 1e-9:
-                stop += " (БУ)"
-            elif status == "TP2_LOCKED":
-                stop += " (на TP1)"
-        except (TypeError, ValueError):
-            pass
+        if status == "TP1_BE":
+            stop += " (БУ)"
+        elif status == "TP2_LOCKED":
+            stop += " (на TP1)"
         last_price = row.get("last_price")
         last_r = row.get("last_r")
         price_cell = _price(asset, last_price) if last_price else "—"

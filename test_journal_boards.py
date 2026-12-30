@@ -271,9 +271,16 @@ class TradeLifecycleArchiveTests(unittest.TestCase):
             self.assertEqual(events[0].event_type, "TP1_BE")
             tr = pp.get_active_trades()[0]
             self.assertEqual(tr.status, "TP1_BE")
-            self.assertAlmostEqual(tr.current_stop, 4.6)
+            # SHORT: БУ с запасом на комиссию 0.10% -> entry*(1 - 0.001) = 4.595
+            self.assertAlmostEqual(tr.current_stop, 4.595)
             self.assertAlmostEqual(tr.last_price, 4.3)
             self.assertGreater(tr.last_r, 0.5)
+
+    def test_be_stop_includes_commission_both_sides(self):
+        self.assertAlmostEqual(pp._be_stop_price("UNIUSDT", 4.6, -1), 4.595)
+        self.assertAlmostEqual(pp._be_stop_price("UNIUSDT", 4.6, 1), 4.605)
+        self.assertAlmostEqual(pp._be_stop_price("BTCUSDT", 100.0, 1), 100.1)
+        self.assertAlmostEqual(pp._be_stop_price("BTCUSDT", 100.0, -1), 99.9)
 
     def test_stale_bars_before_stop_move_do_not_close_trade(self):
         import time
@@ -302,7 +309,8 @@ class TradeLifecycleArchiveTests(unittest.TestCase):
             with closing(sqlite3.connect(self.db)) as conn:
                 row = conn.execute("SELECT final_status, realized_r FROM closed_trades").fetchone()
             self.assertEqual(row[0], "BREAKEVEN_AFTER_TP1")
-            self.assertAlmostEqual(row[1], 0.33)
+            # 1/3 на TP1 (1R) + 2/3 на БУ-стопе с запасом на комиссию (+0.019R) = 0.35R
+            self.assertAlmostEqual(row[1], 0.35)
 
     def test_final_tp_moves_trade_to_closed_in_plus(self):
         with patch.dict(os.environ, {}, clear=True):

@@ -69,18 +69,30 @@ class NeelySignalTests(unittest.TestCase):
 
     def test_fee_unsafe_tight_stop_is_rejected(self):
         self.assertTrue(ie._fee_safe_risk(100.0, 99.5))
+        self.assertTrue(ie._fee_safe_risk(100.0, 99.6))   # ровно 0.40% (4 комиссии) — проходит
+        self.assertFalse(ie._fee_safe_risk(100.0, 99.65))  # 0.35% — мало
         self.assertFalse(ie._fee_safe_risk(100.0, 99.8))
         data = N(asset="BTCUSDT", display_name="Биткоин", last_price=100.0, futures_price=None,
                  futures_source_label="")
         cfg = {"risk_percent": 1.0, "crypto_risk_usd": 30.0, "btc_deposit_usd": 1000.0}
-        # ATR=1.0 -> буфер 0.15, стоп 99.75, риск 0.25% < 0.30% (3 комиссии) -> сигнала нет.
+        # ATR=1.0 -> буфер 0.15, стоп 99.75, риск 0.25% < 0.40% (4 комиссии) -> сигнала нет.
         self.assertIsNone(ie._build_neely_signal(
             data, cfg, "M15", _pat(inval=99.9), {}, "pass", 2, 1, 100.0, 1.0, 0.1,
         ))
-        # Больший ATR даёт риск >= 0.30% -> сигнал есть.
+        # ATR=2.0 -> буфер 0.30, стоп 99.60, риск 0.40% >= 0.40% -> сигнал есть.
         self.assertIsNotNone(ie._build_neely_signal(
             data, cfg, "M15", _pat(inval=99.9), {}, "pass", 2, 1, 100.0, 2.0, 0.1,
         ))
+
+    def test_m5_signals_disabled(self):
+        p = _pat()
+        neo = N(primary_pattern=p)
+        passed = {"neely": {"confirmation": {"status": "pass", "stage": 2, "direction": 1}}}
+        self.assertNotIn("M5", ie._SIGNAL_TF_ORDER)
+        self.assertIsNone(ie._select_confirmed_setup({"M5": neo}, {"M5": passed}))
+        # При одновременном паттерне на M5 и M15 выбирается M15.
+        setup = ie._select_confirmed_setup({"M5": neo, "M15": neo}, {"M5": passed, "M15": passed})
+        self.assertEqual(setup[0], "M15")
 
     def test_accept_filter_skips_unusable_setup(self):
         p = _pat()

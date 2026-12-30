@@ -24,6 +24,7 @@ def _active_row(**over):
         "entry_timeframe": "D1 (закрытая свеча, подтверждение Нили)",
         "model_name_ru": "Нили: W–X–Y (D1)", "rr_ratio": 3.0, "confidence_score": 80.0,
         "card_url": "https://yn.example/doc/ict-uni", "last_price": 4.5, "last_r": 0.5,
+        "stop_set_ts": 1798563959.0,
     }
     row.update(over)
     return row
@@ -133,6 +134,8 @@ class BoardRenderTests(unittest.TestCase):
         self.assertIn("+3.00R", text)
         self.assertIn("Стоп-лосс", text)
         self.assertIn("-1.00R", text)
+        self.assertIn("Нетто", text)
+        self.assertIn("+2.93R", text)
         self.assertIn("Закрытых сделок: **2**", text)
 
     def test_stats_and_coins(self):
@@ -148,7 +151,12 @@ class BoardRenderTests(unittest.TestCase):
         self.assertIn("В минус | 1", stats)
         self.assertIn("50.0%", stats)
         self.assertIn("+2.00R", stats)
+        self.assertIn("нетто, комиссия 0.10%", stats)
+        self.assertIn("Средний R на сделку", stats)
+        self.assertIn("Profit factor", stats)
         self.assertIn("По таймфреймам", stats)
+        self.assertIn("По направлению", stats)
+        self.assertIn("Нетто", stats)
         coins = jb.render_by_coin([_active_row()], rows)
         self.assertIn("UNIUSDT", coins)
         self.assertIn("ETHUSDT", coins)
@@ -241,8 +249,8 @@ class TradeLifecycleArchiveTests(unittest.TestCase):
             neely_badge="watch",
         )
 
-    def _analysis(self, price):
-        return N(data=N(asset="UNIUSDT", last_price=price, bars_m1=[], source_label="BingX Spot"),
+    def _analysis(self, price, bars_m1=None):
+        return N(data=N(asset="UNIUSDT", last_price=price, bars_m1=bars_m1 or [], source_label="BingX Spot"),
                  signal=None)
 
     def test_stop_moves_trade_to_closed(self):
@@ -266,6 +274,35 @@ class TradeLifecycleArchiveTests(unittest.TestCase):
             self.assertAlmostEqual(tr.current_stop, 4.6)
             self.assertAlmostEqual(tr.last_price, 4.3)
             self.assertGreater(tr.last_r, 0.5)
+
+    def test_stale_bars_before_stop_move_do_not_close_trade(self):
+        import time
+        with patch.dict(os.environ, {}, clear=True):
+            sig = self._sig()
+            pp.register_new_signal(sig)
+            # TP1 взята (SHORT: low <= 4.342), стоп переведён в БУ 4.6.
+            events = pp.evaluate_trade_management(self._analysis(
+                4.3, [N(timestamp=int(sig.created_ts) + 60, high=4.5, low=4.3, close=4.3)],
+            ))
+            self.assertEqual(events[0].event_type, "TP1_BE")
+            tr = pp.get_active_trades()[0]
+            self.assertGreater(tr.stop_set_ts, sig.created_ts)
+            # Старый бар до переноса стопа с high выше БУ не должен закрывать сделку.
+            events = pp.evaluate_trade_management(self._analysis(
+                4.35, [N(timestamp=int(sig.created_ts) + 120, high=4.7, low=4.3, close=4.35)],
+            ))
+            self.assertEqual(events, [])
+            self.assertEqual(pp.get_active_trades()[0].status, "TP1_BE")
+            # Новый бар после переноса с high >= БУ закрывает остаток по БУ.
+            events = pp.evaluate_trade_management(self._analysis(
+                4.6, [N(timestamp=int(time.time()) + 120, high=4.62, low=4.5, close=4.6)],
+            ))
+            self.assertEqual(events[0].event_type, "STOP_HIT")
+            self.assertEqual(pp.get_active_trades(), [])
+            with closing(sqlite3.connect(self.db)) as conn:
+                row = conn.execute("SELECT final_status, realized_r FROM closed_trades").fetchone()
+            self.assertEqual(row[0], "BREAKEVEN_AFTER_TP1")
+            self.assertAlmostEqual(row[1], 0.33)
 
     def test_final_tp_moves_trade_to_closed_in_plus(self):
         with patch.dict(os.environ, {}, clear=True):

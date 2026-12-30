@@ -203,22 +203,40 @@ def render_closed(rows):
         return "\n".join(lines)
     lines += [
         "",
-        "| Сделка | ТФ | Направление | Открыта | Закрыта | Итог | Вход | Выход | Результат | Карточка |",
-        "| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | --- |",
+        "| Сделка | ТФ | Направление | Открыта | Закрыта | Итог | Вход | Выход | Результат | Нетто | Карточка |",
+        "| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |",
     ]
     for row in rows:
         asset = str(row.get("asset") or "")
         final_status = str(row.get("final_status") or "")
         lines.append(
-            "| {name} | {tf} | {d} | {opened} | {closed} | {res} | {entry} | {exit} | {rr} | {card} |".format(
+            "| {name} | {tf} | {d} | {opened} | {closed} | {res} | {entry} | {exit} | {rr} | {net} | {card} |".format(
                 name=_markdown(_name(row)), tf=_tf(row), d=_dir(row),
                 opened=_msk(row.get("created_ts")), closed=_msk(row.get("closed_ts")),
                 res=_markdown(RESULT_LABELS.get(final_status, final_status or "—")),
                 entry=_price(asset, row.get("entry_price")), exit=_price(asset, row.get("exit_price")),
-                rr=_r(row.get("realized_r")), card=_card_cell(row),
+                rr=_r(row.get("realized_r")), net=_r(_row_net_r(row)), card=_card_cell(row),
             )
         )
     return "\n".join(lines)
+
+
+ROUND_TRIP_FEE = 0.0010  # BingX: 0.05% вход + 0.05% выход
+
+
+def _row_net_r(row):
+    """Реализованный R за вычетом круговой комиссии (объём уже посчитан с комиссией)."""
+    try:
+        gross = float(row.get("realized_r") or 0.0)
+        entry = float(row.get("entry_price") or 0.0)
+        stop = float(row.get("initial_stop") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    risk = abs(entry - stop)
+    if entry <= 0 or risk <= 0:
+        return gross
+    fee = entry * ROUND_TRIP_FEE
+    return (gross * risk - fee) / (risk + fee)
 
 
 def _known_closed(rows):
@@ -236,12 +254,23 @@ def _bucket_stats(rows):
     wins = sum(1 for _, r in known if r > 0)
     losses = sum(1 for _, r in known if r < 0)
     total_r = sum(r for _, r in known)
-    return len(rows), wins, losses, total_r
+    net_r = sum(_row_net_r(row) for row in rows)
+    return len(rows), wins, losses, total_r, net_r
+
+
+def _profit_factor(known):
+    wins = sum(r for _, r in known if r > 0)
+    losses = abs(sum(r for _, r in known if r < 0))
+    if losses > 0:
+        return f"{wins / losses:.2f}"
+    return "∞" if wins > 0 else "—"
 
 
 def render_stats(active, closed):
-    total, wins, losses, total_r = _bucket_stats(closed)
+    total, wins, losses, total_r, total_net = _bucket_stats(closed)
     flat = total - wins - losses
+    known = _known_closed(closed)
+    avg_r = (sum(r for _, r in known) / len(known)) if known else 0.0
     lines = [
         "Сводка по закрытым сделкам бота (виртуальные сделки, не реальное исполнение).",
         "",
@@ -254,6 +283,9 @@ def render_stats(active, closed):
         f"| Безубыток / нейтрально | {flat} |",
         f"| Win rate | {_winrate(wins, losses)} |",
         f"| Суммарный результат | {_r(total_r)} |",
+        f"| Суммарный результат (нетто, комиссия 0.10%) | {_r(total_net)} |",
+        f"| Средний R на сделку | {_r(avg_r)} |",
+        f"| Profit factor (брутто) | {_profit_factor(known)} |",
     ]
     by_tf = {}
     for row in closed:
@@ -263,13 +295,27 @@ def render_stats(active, closed):
             "",
             "### По таймфреймам",
             "",
-            "| ТФ | Сделок | В плюсе | В минус | Win rate | Сумма R |",
-            "| --- | ---: | ---: | ---: | ---: | ---: |",
+            "| ТФ | Сделок | В плюсе | В минус | Win rate | Сумма R | Нетто |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
         order = [tf for tf in SIGNAL_TF_ORDER if tf in by_tf] + sorted(t for t in by_tf if t not in SIGNAL_TF_ORDER)
         for tf in order:
-            n, w, l, r = _bucket_stats(by_tf[tf])
-            lines.append(f"| {_markdown(tf)} | {n} | {w} | {l} | {_winrate(w, l)} | {_r(r)} |")
+            n, w, l, r, net = _bucket_stats(by_tf[tf])
+            lines.append(f"| {_markdown(tf)} | {n} | {w} | {l} | {_winrate(w, l)} | {_r(r)} | {_r(net)} |")
+    by_dir = {}
+    for row in closed:
+        by_dir.setdefault(_dir(row), []).append(row)
+    if by_dir:
+        lines += [
+            "",
+            "### По направлению",
+            "",
+            "| Направление | Сделок | В плюсе | В минус | Win rate | Сумма R | Нетто |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+        for key in sorted(by_dir):
+            n, w, l, r, net = _bucket_stats(by_dir[key])
+            lines.append(f"| {key} | {n} | {w} | {l} | {_winrate(w, l)} | {_r(r)} | {_r(net)} |")
     by_result = {}
     for row in closed:
         by_result.setdefault(str(row.get("final_status") or ""), []).append(row)
@@ -278,12 +324,12 @@ def render_stats(active, closed):
             "",
             "### По итогу",
             "",
-            "| Итог | Сделок | Сумма R |",
-            "| --- | ---: | ---: |",
+            "| Итог | Сделок | Сумма R | Нетто |",
+            "| --- | ---: | ---: | ---: |",
         ]
         for key in sorted(by_result, key=lambda k: -len(by_result[k])):
-            n, _, _, r = _bucket_stats(by_result[key])
-            lines.append(f"| {_markdown(RESULT_LABELS.get(key, key or '—'))} | {n} | {_r(r)} |")
+            n, _, _, r, net = _bucket_stats(by_result[key])
+            lines.append(f"| {_markdown(RESULT_LABELS.get(key, key or '—'))} | {n} | {_r(r)} | {_r(net)} |")
     return "\n".join(lines)
 
 
@@ -302,14 +348,14 @@ def render_by_coin(active, closed):
         return "\n".join(lines)
     lines += [
         "",
-        "| Монета | Активных | Закрытых | В плюсе | В минус | Win rate | Сумма R |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Монета | Активных | Закрытых | В плюсе | В минус | Win rate | Сумма R | Нетто |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for asset in sorted(assets, key=lambda a: (-len(assets[a]["closed"]), -assets[a]["active"], a)):
         item = assets[asset]
-        n, w, l, r = _bucket_stats(item["closed"])
+        n, w, l, r, net = _bucket_stats(item["closed"])
         lines.append(
-            f"| {_markdown(asset)} | {item['active']} | {n} | {w} | {l} | {_winrate(w, l)} | {_r(r)} |"
+            f"| {_markdown(asset)} | {item['active']} | {n} | {w} | {l} | {_winrate(w, l)} | {_r(r)} | {_r(net)} |"
         )
     return "\n".join(lines)
 

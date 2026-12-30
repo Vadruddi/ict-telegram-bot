@@ -18,7 +18,7 @@ import datetime
 import math
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from config import load_settings
 from data_feed import Bar, ICTAssetData
@@ -137,6 +137,17 @@ def _fmt_p(asset: str, p: float) -> str:
     return f"{p:.{price_decimals(asset, p)}f}"
 
 
+# Круговая комиссия BingX (0.05% вход + 0.05% выход) уже заложена в объём.
+# При риске меньше 3 комиссий фиксация 1/3 на TP1 и 2/3 в БУ даёт минус после комиссий.
+_BINGX_ROUND_TRIP_FEE = 0.0010
+_MIN_RISK_TO_FEE = 3.0
+
+
+def _fee_safe_risk(entry: float, stop_loss: float) -> bool:
+    risk_d = abs(entry - stop_loss)
+    return risk_d > 0 and risk_d >= _MIN_RISK_TO_FEE * _BINGX_ROUND_TRIP_FEE * entry
+
+
 def _format_position_size(
     asset: str,
     entry: float,
@@ -151,7 +162,7 @@ def _format_position_size(
     if dist <= 1e-8:
         return risk_usd, "—"
     # Круговая комиссия BingX (0.05% вход + 0.05% стоп = 0.10%), чтобы минус по стопу был ровно risk_usd.
-    eff_dist = dist + entry * 0.0010
+    eff_dist = dist + entry * _BINGX_ROUND_TRIP_FEE
     action_ru = "КУПИТЬ" if direction == 1 else "ПРОДАТЬ"
     if asset == "ETHUSDT":
         eth_qty = risk_usd / eff_dist
@@ -197,10 +208,12 @@ def _hard_pattern_failures(params: Optional[Dict[str, Any]]) -> List[Dict[str, A
 def _select_confirmed_setup(
     neo_by_tf: Dict[str, Optional[NEoWaveReport]],
     wp_by_tf: Dict[str, Any],
+    accept: Optional[Callable[[str, Any, str, int, int], bool]] = None,
 ) -> Optional[Tuple[str, Any, Dict[str, Any], str, int, int]]:
     """Первый подтверждённый паттерн: стадия pass выше watch, затем порядок M5 -> M15 -> H1 -> H4 -> 288m -> D1.
 
     Паттерн с жёстким нарушением правил Нили/Эллиотта (wave_params) сигнал не даёт.
+    accept(tf, pattern, status, stage, direction) отсеивает непригодные для входа сетапы.
     """
     ranked: List[Tuple[Tuple[int, int], str, Any, Dict[str, Any], str, int, int]] = []
     for idx, tf in enumerate(_SIGNAL_TF_ORDER):
@@ -216,6 +229,8 @@ def _select_confirmed_setup(
             continue
         direction = int(conf.get("direction") or 0) or int(getattr(pat, "expected_next_dir", 0) or 0)
         if direction not in (1, -1):
+            continue
+        if accept is not None and not accept(tf, pat, status, stage, direction):
             continue
         ranked.append(((0 if status == "pass" else 1, idx), tf, pat, conf, status, stage, direction))
     if not ranked:
@@ -253,7 +268,7 @@ def _build_neely_signal(
     buffer_txt = f"{buffer:.{price_decimals(asset, inval)}f}"
     stop_loss = _round_p(asset, inval - direction * buffer)
     risk_d = abs(entry - stop_loss)
-    if risk_d <= 0:
+    if risk_d <= 0 or not _fee_safe_risk(entry, stop_loss):
         return None
     tp1 = _round_p(asset, entry + direction * risk_d)
     tp2 = _round_p(asset, entry + direction * 2.0 * risk_d)
@@ -410,15 +425,30 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
     )
 
     neo_by_tf = {"D1": neo_d1, "288m": neo_288m, "H4": neo_h4, "H1": neo_h1, "M15": neo_m15, "M5": neo_m5}
-    setup = _select_confirmed_setup(neo_by_tf, wave_params_by_tf)
+    setup = None
+    atr = 0.0
+    entry = 0.0
+    if bars_m15:
+        atr = _compute_atr(bars_m15, 14) or (cur_p * 0.002)
+        live_p = _round_p(asset, data.last_price)
+        entry = live_p if abs(live_p - cur_p) <= atr * 0.45 else _round_p(asset, cur_p)
+
+        def _risk_ok(_tf, pattern, _status, _stage, direction):
+            try:
+                inval = float(pattern.invalidation_price)
+            except (TypeError, ValueError):
+                return False
+            if not math.isfinite(inval) or inval <= 0:
+                return False
+            stop = _round_p(asset, inval - direction * max(0.15 * atr, 2.0 * tick))
+            return _fee_safe_risk(entry, stop)
+
+        setup = _select_confirmed_setup(neo_by_tf, wave_params_by_tf, accept=_risk_ok)
 
     trade_signal: Optional[ICTTradeSignal] = None
     block_reason_ru = ""
     if setup is not None and bars_m15:
         tf, pattern, conf, status, stage, direction = setup
-        atr = _compute_atr(bars_m15, 14) or (cur_p * 0.002)
-        live_p = _round_p(asset, data.last_price)
-        entry = live_p if abs(live_p - cur_p) <= atr * 0.45 else _round_p(asset, cur_p)
         trade_signal = _build_neely_signal(data, cfg, tf, pattern, conf, status, stage, direction, entry, atr, tick)
         if trade_signal is None:
             block_reason_ru = "цена уже за экстремумом отмены паттерна — сигнал не открывается"

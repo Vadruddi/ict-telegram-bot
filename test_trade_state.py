@@ -25,7 +25,7 @@ def _trade_row(signal_id="UNIUSDT_S_1", asset="UNIUSDT", status="OPEN"):
         "tp2": 4.084, "tp3": 3.826, "position_size_label": "x", "status": status,
         "created_ts": 1798563959.0, "entry_timeframe": "D1 (закрытая свеча, подтверждение Нили)",
         "model_name_ru": "Нили: W–X–Y (D1)", "rr_ratio": 3.0, "confidence_score": 80.0,
-        "card_url": "",
+        "card_url": "", "stop_set_ts": 1798563959.0,
     }
 
 
@@ -75,12 +75,13 @@ class StateStoreTests(unittest.TestCase):
             n = tss.restore_active_trades_state(self.db2)
         self.assertEqual(n, 1)
         with closing(sqlite3.connect(self.db2)) as conn:
-            row = conn.execute("SELECT signal_id, entry_timeframe, status, created_ts FROM active_trades").fetchone()
+            row = conn.execute("SELECT signal_id, entry_timeframe, status, created_ts, stop_set_ts FROM active_trades").fetchone()
             hist = conn.execute("SELECT final_status FROM signal_history WHERE signal_id = ?", ("UNIUSDT_S_1",)).fetchone()
         self.assertEqual(row[0], "UNIUSDT_S_1")
         self.assertTrue(row[1].startswith("D1 "))
         self.assertEqual(row[2], "OPEN")
         self.assertEqual(row[3], 1798563959.0)
+        self.assertEqual(row[4], 1798563959.0)
         self.assertEqual(hist[0], "OPEN")
         # Локальное состояние не перезаписывается устаревшим снимком.
         with closing(sqlite3.connect(self.db2)) as conn:
@@ -144,6 +145,15 @@ class StateStoreTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db2)) as conn:
             row = conn.execute("SELECT final_status, realized_r, exit_price FROM closed_trades").fetchone()
         self.assertEqual(row, ("TP3_WIN", 3.0, 3.826))
+
+    def test_legacy_snapshot_without_stop_set_ts_is_accepted(self):
+        row = _trade_row()
+        row.pop("stop_set_ts")
+        valid = tss._valid_trade(row)
+        self.assertEqual(valid["stop_set_ts"], 1798563959.0)
+        row_be = dict(row, status="TP1_BE", current_stop=4.6)
+        valid_be = tss._valid_trade(row_be)
+        self.assertGreater(valid_be["stop_set_ts"], valid_be["created_ts"])
 
     def test_restore_is_called_once_per_process(self):
         with patch.object(pp, "_state_store", Mock(restore_active_trades_state=Mock(return_value=0))) as store:

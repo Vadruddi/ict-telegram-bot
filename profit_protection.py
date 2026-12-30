@@ -76,6 +76,7 @@ class ActiveTradeRecord:
     card_url: str = ""
     last_price: float = 0.0
     last_r: float = 0.0
+    stop_set_ts: float = 0.0
 
 
 @dataclass
@@ -127,7 +128,8 @@ def init_db() -> None:
                     confidence_score REAL DEFAULT 0,
                     card_url TEXT DEFAULT '',
                     last_price REAL DEFAULT 0,
-                    last_r REAL DEFAULT 0
+                    last_r REAL DEFAULT 0,
+                    stop_set_ts REAL DEFAULT 0
                 )
                 """
             )
@@ -140,6 +142,7 @@ def init_db() -> None:
                 ("card_url", "TEXT DEFAULT ''"),
                 ("last_price", "REAL DEFAULT 0"),
                 ("last_r", "REAL DEFAULT 0"),
+                ("stop_set_ts", "REAL DEFAULT 0"),
             ):
                 if _col not in at_cols:
                     conn.execute(f"ALTER TABLE active_trades ADD COLUMN {_col} {_ddl}")
@@ -406,8 +409,8 @@ def register_new_signal(sig: ICTTradeSignal) -> None:
                 INSERT OR REPLACE INTO active_trades
                 (signal_id, asset, display_name, direction, entry_price, initial_stop, current_stop,
                  tp1, tp2, tp3, position_size_label, status, created_ts,
-                 entry_timeframe, model_name_ru, rr_ratio, confidence_score)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?)
+                 entry_timeframe, model_name_ru, rr_ratio, confidence_score, stop_set_ts)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     sig.signal_id, sig.asset, sig.display_name, sig.direction,
@@ -416,6 +419,7 @@ def register_new_signal(sig: ICTTradeSignal) -> None:
                     getattr(sig, "entry_timeframe", ""), getattr(sig, "model_name_ru", ""),
                     float(getattr(sig, "rr_ratio", 0.0) or 0.0),
                     float(getattr(sig, "confidence_score", 0.0) or 0.0),
+                    float(sig.created_ts),
                 ),
             )
             conn.execute(
@@ -524,7 +528,16 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
                     (float(cur_p), round(float(cur_r), 2), tr.signal_id),
                 )
 
-                recent_m1 = [b for b in (analysis.data.bars_m1[-10:] if analysis.data.bars_m1 else []) if b.timestamp >= int(tr.created_ts)]
+                # Экстремумы считаем только после последнего переноса стопа: иначе после TP1/TP2
+                # в пробу попадают бары до переноса и сделка ложно закрывается по БУ/трейлингу.
+                stop_set_ts = float(getattr(tr, "stop_set_ts", 0.0) or 0.0)
+                if stop_set_ts <= 0:
+                    stop_set_ts = float(tr.created_ts)
+                probe_from = max(float(tr.created_ts), stop_set_ts)
+                recent_m1 = [
+                    b for b in (analysis.data.bars_m1[-10:] if analysis.data.bars_m1 else [])
+                    if b.timestamp >= int(probe_from) and b.timestamp >= int(tr.created_ts)
+                ]
                 hi_probe = max([cur_p] + [b.high for b in recent_m1])
                 lo_probe = min([cur_p] + [b.low for b in recent_m1])
 
@@ -629,7 +642,10 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
                 # 3. Промежуточный TP2 (только для 3-TP режима)
                 if (not is_two_tp) and ((d == 1 and hi_probe >= tr.tp2) or (d == -1 and lo_probe <= tr.tp2)) and tr.status in ("OPEN", "TP1_BE"):
                     part_txt = "две трети (<b>2/3</b> — TP1 и TP2 пройдены разом)" if tr.status == "OPEN" else "вторую <b>1/3</b>"
-                    conn.execute("UPDATE active_trades SET status = 'TP2_LOCKED', current_stop = ? WHERE signal_id = ?", (tr.tp1, tr.signal_id))
+                    conn.execute(
+                        "UPDATE active_trades SET status = 'TP2_LOCKED', current_stop = ?, stop_set_ts = ? WHERE signal_id = ?",
+                        (tr.tp1, time.time(), tr.signal_id),
+                    )
                     msg = (
                         f"💰 <b>ЦЕЛЬ TP2 ВЗЯТА ({cur_r:+.1f}R) — {html.escape(tr.display_name)}</b>\n\n"
                         f"• Цена: <code>{_fmt_p(asset, cur_p)}</code> (TP2: <code>{_fmt_p(asset, tr.tp2)}</code>)\n"
@@ -650,7 +666,10 @@ def evaluate_trade_management(analysis: FullICTAnalysis) -> List[ProtectionEvent
 
                 # 4. TP1 + ПЕРЕВОД СТОПА В БУ
                 if ((d == 1 and hi_probe >= tr.tp1) or (d == -1 and lo_probe <= tr.tp1)) and tr.status == "OPEN":
-                    conn.execute("UPDATE active_trades SET status = 'TP1_BE', current_stop = ? WHERE signal_id = ?", (tr.entry_price, tr.signal_id))
+                    conn.execute(
+                        "UPDATE active_trades SET status = 'TP1_BE', current_stop = ?, stop_set_ts = ? WHERE signal_id = ?",
+                        (tr.entry_price, time.time(), tr.signal_id),
+                    )
                     part1 = "<b>50%</b>" if is_two_tp else "первую <b>1/3</b>"
                     next_line = (
                         f"  3) Финальная цель TP2: <code>{_fmt_p(asset, tr.tp2)}</code>."

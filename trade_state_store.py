@@ -20,7 +20,7 @@ ACTIVE_COLUMNS = (
     "signal_id", "asset", "display_name", "direction", "entry_price",
     "initial_stop", "current_stop", "tp1", "tp2", "tp3",
     "position_size_label", "status", "created_ts", "entry_timeframe",
-    "model_name_ru", "rr_ratio", "confidence_score", "card_url",
+    "model_name_ru", "rr_ratio", "confidence_score", "card_url", "stop_set_ts",
 )
 # Backward-compatible alias (older imports/tests use COLUMNS).
 COLUMNS = ACTIVE_COLUMNS
@@ -144,6 +144,8 @@ def _valid_trade(row):
             out[col] = row[col]
         elif col == "card_url":
             out[col] = ""
+        elif col == "stop_set_ts":
+            out[col] = None
         else:
             return None
     try:
@@ -165,6 +167,15 @@ def _valid_trade(row):
     out["entry_timeframe"] = str(out.get("entry_timeframe") or "")
     out["model_name_ru"] = str(out.get("model_name_ru") or "")
     out["card_url"] = str(out.get("card_url") or "")
+    # Старые снимки без stop_set_ts: для OPEN стоп стоит с момента входа,
+    # для уже перенесённого стопа (TP1_BE/TP2_LOCKED) не берём бары до рестарта.
+    if out.get("stop_set_ts") is None:
+        out["stop_set_ts"] = out["created_ts"] if out["status"] == "OPEN" else float(time.time())
+    else:
+        try:
+            out["stop_set_ts"] = float(out["stop_set_ts"])
+        except (TypeError, ValueError):
+            out["stop_set_ts"] = out["created_ts"] if out["status"] == "OPEN" else float(time.time())
     return out
 
 

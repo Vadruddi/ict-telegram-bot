@@ -67,6 +67,31 @@ class NeelySignalTests(unittest.TestCase):
         # buffer is printed with asset precision
         self.assertIn("буфер 0.15", s.stop_basis_ru)
 
+    def test_fee_unsafe_tight_stop_is_rejected(self):
+        self.assertTrue(ie._fee_safe_risk(100.0, 99.5))
+        self.assertFalse(ie._fee_safe_risk(100.0, 99.8))
+        data = N(asset="BTCUSDT", display_name="Биткоин", last_price=100.0, futures_price=None,
+                 futures_source_label="")
+        cfg = {"risk_percent": 1.0, "crypto_risk_usd": 30.0, "btc_deposit_usd": 1000.0}
+        # ATR=1.0 -> буфер 0.15, стоп 99.75, риск 0.25% < 0.30% (3 комиссии) -> сигнала нет.
+        self.assertIsNone(ie._build_neely_signal(
+            data, cfg, "M15", _pat(inval=99.9), {}, "pass", 2, 1, 100.0, 1.0, 0.1,
+        ))
+        # Больший ATR даёт риск >= 0.30% -> сигнал есть.
+        self.assertIsNotNone(ie._build_neely_signal(
+            data, cfg, "M15", _pat(inval=99.9), {}, "pass", 2, 1, 100.0, 2.0, 0.1,
+        ))
+
+    def test_accept_filter_skips_unusable_setup(self):
+        p = _pat()
+        neo = N(primary_pattern=p)
+        watch = {"neely": {"confirmation": {"status": "watch", "stage": 1, "direction": 1}}}
+        setup = ie._select_confirmed_setup(
+            {"M15": neo, "H1": neo}, {"M15": watch, "H1": watch},
+            accept=lambda tf, *_args: tf == "H1",
+        )
+        self.assertEqual(setup[0], "H1")
+
     def test_cheap_asset_buffer_and_levels_keep_precision(self):
         data = N(asset="BANKUSDT", display_name="BANK", last_price=0.0172, futures_price=None, futures_source_label="")
         cfg = {"risk_percent": 1.0, "crypto_risk_usd": 30.0, "btc_deposit_usd": 1000.0}

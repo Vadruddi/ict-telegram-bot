@@ -250,6 +250,7 @@ def _build_neely_signal(
     if (direction == 1 and inval >= entry) or (direction == -1 and inval <= entry):
         return None
     buffer = max(0.15 * atr, 2.0 * tick)
+    buffer_txt = f"{buffer:.{price_decimals(asset, inval)}f}"
     stop_loss = _round_p(asset, inval - direction * buffer)
     risk_d = abs(entry - stop_loss)
     if risk_d <= 0:
@@ -295,7 +296,7 @@ def _build_neely_signal(
     reasons = [
         f"Подтверждение Нили ({tf}, стадия {stage}, {rule_id}): {detail}",
         f"Паттерн {tf}: «{name_ru}»" + (f" [{subtype}]" if subtype else "") + f"; ожидаемое движение {dir_txt}.",
-        f"Стоп за экстремумом паттерна ({_fmt_p(asset, inval)}) с буфером {_fmt_p(asset, buffer)}.",
+        f"Стоп за экстремумом паттерна ({_fmt_p(asset, inval)}) с буфером {buffer_txt}.",
         "Цели: 1R / 2R / 3R от входа.",
     ]
     confirmations = [
@@ -343,7 +344,7 @@ def _build_neely_signal(
         futures_basis=fut_basis,
         futures_source_label=fut_src,
         tp_mode=3,
-        stop_basis_ru=f"за экстремумом паттерна ({tf}) + буфер {_fmt_p(asset, buffer)}",
+        stop_basis_ru=f"за экстремумом паттерна ({tf}) + буфер {buffer_txt}",
         setup_key=setup_key,
     )
 

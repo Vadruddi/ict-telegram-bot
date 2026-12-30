@@ -67,6 +67,19 @@ class NeelySignalTests(unittest.TestCase):
         # buffer is printed with asset precision
         self.assertIn("буфер 0.15", s.stop_basis_ru)
 
+    def test_cheap_asset_buffer_and_levels_keep_precision(self):
+        data = N(asset="BANKUSDT", display_name="BANK", last_price=0.0172, futures_price=None, futures_source_label="")
+        cfg = {"risk_percent": 1.0, "crypto_risk_usd": 30.0, "btc_deposit_usd": 1000.0}
+        s = ie._build_neely_signal(
+            data, cfg, "H1", _pat(inval=0.0178), {"ruleId": "R", "detail": "D"},
+            "watch", 1, -1, 0.0172, 0.0002, 0.00001,
+        )
+        self.assertIsNotNone(s)
+        self.assertEqual(s.stop_loss, 0.01783)
+        self.assertIn("буфер 0.00003", s.stop_basis_ru)
+        self.assertIn("0.01780", s.reasons_ru[2])
+        self.assertNotIn("0.02", s.reasons_ru[2])
+
     def test_signal_levels_from_pattern_extreme_both_sides(self):
         data = N(asset="XAUUSD", display_name="Золото", last_price=100.0, futures_price=None, futures_source_label="")
         cfg = {"risk_percent": 1.0, "crypto_risk_usd": 30.0, "gold_deposit_usd": 1000.0}

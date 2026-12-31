@@ -21,6 +21,11 @@ import trade_state_store as _state_store
 _STATE_RESTORE_LOCK = threading.Lock()
 _STATE_RESTORED = False
 _BE_FEE_OFFSET = 0.0010  # круговая комиссия BingX 0.05% вход + 0.05% выход
+# Кластерный фильтр однонаправленных сигналов (адаптация, не правило Нили):
+# не больше 3 активных сделок всего, 2 в одну сторону и 1 новый сигнал в сторону за 30 минут.
+_MAX_ACTIVE_TRADES = 3
+_MAX_ACTIVE_SAME_DIR = 2
+_SAME_DIR_WINDOW_SEC = 1800
 
 
 def _be_stop_price(asset: str, entry: float, direction: int) -> float:
@@ -381,6 +386,22 @@ def can_open_new_signal(sig: ICTTradeSignal, cooldown_sec: int = 2700) -> bool:
                 (sig.asset, sig.direction),
             ).fetchone()
             if recent and (time.time() - float(recent[0])) < cooldown_sec:
+                return False
+            # Кластерный фильтр: не больше 3 активных сделок всего и 2 в одну сторону,
+            # не больше 1 нового сигнала в ту же сторону за 30 минут (разные монеты
+            # в одном направлении часто дают одновременный стоп на общем отскоке рынка).
+            if conn.execute("SELECT COUNT(*) FROM active_trades").fetchone()[0] >= _MAX_ACTIVE_TRADES:
+                return False
+            if conn.execute(
+                "SELECT COUNT(*) FROM active_trades WHERE direction = ?", (sig.direction,)
+            ).fetchone()[0] >= _MAX_ACTIVE_SAME_DIR:
+                return False
+            cutoff = time.time() - _SAME_DIR_WINDOW_SEC
+            recent_same_dir = conn.execute(
+                "SELECT 1 FROM signal_history WHERE direction = ? AND created_ts >= ? LIMIT 1",
+                (sig.direction, cutoff),
+            ).fetchone()
+            if recent_same_dir:
                 return False
             return True
         finally:

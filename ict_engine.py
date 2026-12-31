@@ -138,15 +138,50 @@ def _fmt_p(asset: str, p: float) -> str:
 
 
 # Круговая комиссия BingX (0.05% вход + 0.05% выход) уже заложена в объём.
-# Минимальный риск — 4 комиссии (0.40% цены): комиссия не больше 0.25R,
+# Минимальный риск — 6 комиссий (0.60% цены): комиссия не больше ~0.17R,
 # иначе даже верный вход на узком стопе почти ничего не приносит после издержек.
 _BINGX_ROUND_TRIP_FEE = 0.0010
-_MIN_RISK_TO_FEE = 4.0
+_MIN_RISK_TO_FEE = 6.0
+# Вход только по живой цене и не дальше 0.30 ATR(M15) от закрытия сигнальной свечи M15:
+# иначе цена уже ушла и сигнал исполняется «мёртвым» (стоп ближе рынка/уже пробит).
+_ENTRY_MAX_DRIFT_ATR = 0.30
+# Стадия 1 (watch) — ранний вход: риск вдвое меньше, чем у подтверждённой стадии 2 (pass).
+_STAGE1_RISK_MULT = 0.5
+# Буфер стопа за экстремумом паттерна для H1+: не меньше 0.30 ATR своего ТФ,
+# но не больше половины расстояния от входа до инвалидации (защита от фитилей).
+_STOP_BUFFER_ATR_TF = 0.30
+_STOP_BUFFER_MAX_INVAL_FRAC = 0.50
 
 
 def _fee_safe_risk(entry: float, stop_loss: float) -> bool:
     risk_d = abs(entry - stop_loss)
-    return risk_d > 0 and risk_d >= _MIN_RISK_TO_FEE * _BINGX_ROUND_TRIP_FEE * entry
+    return risk_d > 0 and risk_d >= _MIN_RISK_TO_FEE * _BINGX_ROUND_TRIP_FEE * entry - 1e-12
+
+
+def _entry_price_ok(live_p: float, cur_p: float, atr_m15: float) -> bool:
+    """Живая цена не ушла от закрытия последней закрытой M15-свечи дальше допуска."""
+    if atr_m15 <= 0:
+        return True
+    return abs(float(live_p) - float(cur_p)) <= atr_m15 * _ENTRY_MAX_DRIFT_ATR
+
+
+def _neely_stop_loss(
+    asset: str,
+    entry: float,
+    inval: float,
+    direction: int,
+    tf: str,
+    atr_m15: float,
+    atr_tf: Optional[float] = None,
+    tick: float = 0.0,
+) -> Tuple[float, float]:
+    """Стоп за экстремумом паттерна + буфер; для H1+ буфер масштабируется по ATR своего ТФ."""
+    buffer = max(0.15 * atr_m15, 2.0 * tick)
+    if tf != "M15" and atr_tf and atr_tf > 0:
+        extra = min(_STOP_BUFFER_ATR_TF * atr_tf, _STOP_BUFFER_MAX_INVAL_FRAC * abs(entry - inval))
+        buffer = max(buffer, extra)
+    stop_loss = _round_p(asset, inval - direction * buffer)
+    return stop_loss, buffer
 
 
 def _format_position_size(
@@ -254,6 +289,7 @@ def _build_neely_signal(
     entry: float,
     atr: float,
     tick: float,
+    atr_tf: Optional[float] = None,
 ) -> Optional[ICTTradeSignal]:
     """Уровни сигнала от экстремума паттерна Нили; цели 1R/2R/3R. None — если вход уже за отменой."""
     asset = data.asset
@@ -266,9 +302,8 @@ def _build_neely_signal(
         return None
     if (direction == 1 and inval >= entry) or (direction == -1 and inval <= entry):
         return None
-    buffer = max(0.15 * atr, 2.0 * tick)
+    stop_loss, buffer = _neely_stop_loss(asset, entry, inval, direction, tf, atr, atr_tf, tick)
     buffer_txt = f"{buffer:.{price_decimals(asset, inval)}f}"
-    stop_loss = _round_p(asset, inval - direction * buffer)
     risk_d = abs(entry - stop_loss)
     if risk_d <= 0 or not _fee_safe_risk(entry, stop_loss):
         return None
@@ -282,6 +317,10 @@ def _build_neely_signal(
 
     used_risk = float(cfg.get("risk_percent", 1.0))
     fixed_usd = max(1.0, float(cfg.get("crypto_risk_usd", 30.0)))
+    stage1 = status != "pass"
+    if stage1:
+        fixed_usd = max(1.0, round(fixed_usd * _STAGE1_RISK_MULT, 2))
+        used_risk = used_risk * _STAGE1_RISK_MULT
     dep = float(
         cfg.get("gold_deposit_usd", 1000.0) if asset == "XAUUSD"
         else (cfg.get("eth_deposit_usd", 1000.0) if asset == "ETHUSDT" else cfg.get("btc_deposit_usd", 1000.0))
@@ -324,6 +363,8 @@ def _build_neely_signal(
     for aid in conf.get("adaptationIds") or []:
         note = _ADAPTATION_NOTES_RU.get(aid) or (WAVE_RULES.get(aid) or {}).get("title") or aid
         confirmations.append(f"Адаптация {aid} (не формальное правило Нили): {note}.")
+    if stage1:
+        confirmations.append("Стадия 1 (watch): риск снижен вдвое (0.5×) до подтверждения стадии 2.")
     sig_id = f"NEELY_{asset}_{'L' if direction == 1 else 'S'}_{int(time.time())}"
     labels_key = ",".join(str(x) for x in (getattr(pattern, "labels", None) or []))
     raw_setup = "|".join([
@@ -427,31 +468,48 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
     )
 
     neo_by_tf = {"D1": neo_d1, "288m": neo_288m, "H4": neo_h4, "H1": neo_h1, "M15": neo_m15, "M5": neo_m5}
+    atr_by_tf = {
+        "D1": _compute_atr(bars_d1, 14),
+        "288m": _compute_atr(bars_288m, 14),
+        "H4": _compute_atr(bars_h4, 14),
+        "H1": _compute_atr(bars_h1, 14),
+        "M15": _compute_atr(bars_m15, 14),
+        "M5": _compute_atr(bars_m5, 14),
+    }
     setup = None
     atr = 0.0
     entry = 0.0
+    trade_signal: Optional[ICTTradeSignal] = None
+    block_reason_ru = ""
     if bars_m15:
         atr = _compute_atr(bars_m15, 14) or (cur_p * 0.002)
         live_p = _round_p(asset, data.last_price)
-        entry = live_p if abs(live_p - cur_p) <= atr * 0.45 else _round_p(asset, cur_p)
+        entry = live_p
+        if not _entry_price_ok(live_p, cur_p, atr):
+            block_reason_ru = "цена уже ушла от закрытия свечи — вход пропущен"
+        else:
+            def _risk_ok(_tf, pattern, _status, _stage, direction):
+                try:
+                    inval = float(pattern.invalidation_price)
+                except (TypeError, ValueError):
+                    return False
+                if not math.isfinite(inval) or inval <= 0:
+                    return False
+                stop, _buf = _neely_stop_loss(
+                    asset, entry, inval, direction, _tf, atr, atr_by_tf.get(_tf), tick
+                )
+                if (direction == 1 and stop >= entry) or (direction == -1 and stop <= entry):
+                    return False
+                return _fee_safe_risk(entry, stop)
 
-        def _risk_ok(_tf, pattern, _status, _stage, direction):
-            try:
-                inval = float(pattern.invalidation_price)
-            except (TypeError, ValueError):
-                return False
-            if not math.isfinite(inval) or inval <= 0:
-                return False
-            stop = _round_p(asset, inval - direction * max(0.15 * atr, 2.0 * tick))
-            return _fee_safe_risk(entry, stop)
+            setup = _select_confirmed_setup(neo_by_tf, wave_params_by_tf, accept=_risk_ok)
 
-        setup = _select_confirmed_setup(neo_by_tf, wave_params_by_tf, accept=_risk_ok)
-
-    trade_signal: Optional[ICTTradeSignal] = None
-    block_reason_ru = ""
     if setup is not None and bars_m15:
         tf, pattern, conf, status, stage, direction = setup
-        trade_signal = _build_neely_signal(data, cfg, tf, pattern, conf, status, stage, direction, entry, atr, tick)
+        trade_signal = _build_neely_signal(
+            data, cfg, tf, pattern, conf, status, stage, direction, entry, atr, tick,
+            atr_tf=atr_by_tf.get(tf),
+        )
         if trade_signal is None:
             block_reason_ru = "цена уже за экстремумом отмены паттерна — сигнал не открывается"
 

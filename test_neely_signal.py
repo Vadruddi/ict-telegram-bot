@@ -68,21 +68,51 @@ class NeelySignalTests(unittest.TestCase):
         self.assertIn("буфер 0.15", s.stop_basis_ru)
 
     def test_fee_unsafe_tight_stop_is_rejected(self):
-        self.assertTrue(ie._fee_safe_risk(100.0, 99.5))
-        self.assertTrue(ie._fee_safe_risk(100.0, 99.6))   # ровно 0.40% (4 комиссии) — проходит
-        self.assertFalse(ie._fee_safe_risk(100.0, 99.65))  # 0.35% — мало
+        self.assertTrue(ie._fee_safe_risk(100.0, 99.4))   # ровно 0.60% (6 комиссий) — проходит
+        self.assertFalse(ie._fee_safe_risk(100.0, 99.5))  # 0.50% — мало
+        self.assertFalse(ie._fee_safe_risk(100.0, 99.65))
         self.assertFalse(ie._fee_safe_risk(100.0, 99.8))
         data = N(asset="BTCUSDT", display_name="Биткоин", last_price=100.0, futures_price=None,
                  futures_source_label="")
         cfg = {"risk_percent": 1.0, "crypto_risk_usd": 30.0, "btc_deposit_usd": 1000.0}
-        # ATR=1.0 -> буфер 0.15, стоп 99.75, риск 0.25% < 0.40% (4 комиссии) -> сигнала нет.
+        # ATR=1.0 -> буфер 0.15, стоп 99.75, риск 0.25% < 0.60% (6 комиссий) -> сигнала нет.
         self.assertIsNone(ie._build_neely_signal(
             data, cfg, "M15", _pat(inval=99.9), {}, "pass", 2, 1, 100.0, 1.0, 0.1,
         ))
-        # ATR=2.0 -> буфер 0.30, стоп 99.60, риск 0.40% >= 0.40% -> сигнал есть.
+        # ATR=4.0 -> буфер 0.60, стоп 99.30, риск 0.70% >= 0.60% -> сигнал есть.
         self.assertIsNotNone(ie._build_neely_signal(
-            data, cfg, "M15", _pat(inval=99.9), {}, "pass", 2, 1, 100.0, 2.0, 0.1,
+            data, cfg, "M15", _pat(inval=99.9), {}, "pass", 2, 1, 100.0, 4.0, 0.1,
         ))
+
+    def test_entry_drift_beyond_limit_is_rejected(self):
+        self.assertTrue(ie._entry_price_ok(100.0, 100.0, 1.0))
+        self.assertTrue(ie._entry_price_ok(100.29, 100.0, 1.0))
+        self.assertFalse(ie._entry_price_ok(100.31, 100.0, 1.0))
+        self.assertFalse(ie._entry_price_ok(99.5, 100.0, 1.0))
+
+    def test_stage1_halves_risk_usd(self):
+        data = N(asset="XAUUSD", display_name="Золото", last_price=100.0, futures_price=None,
+                 futures_source_label="")
+        cfg = {"risk_percent": 1.0, "crypto_risk_usd": 30.0, "gold_deposit_usd": 1000.0}
+        watch = ie._build_neely_signal(
+            data, cfg, "M15", _pat(inval=99.0), {}, "watch", 1, 1, 100.0, 1.0, 0.05,
+        )
+        passed = ie._build_neely_signal(
+            data, cfg, "M15", _pat(inval=99.0), {}, "pass", 2, 1, 100.0, 1.0, 0.05,
+        )
+        self.assertAlmostEqual(watch.risk_usd, 15.0)
+        self.assertAlmostEqual(passed.risk_usd, 30.0)
+        self.assertAlmostEqual(watch.risk_percent_used, 0.5)
+        self.assertAlmostEqual(passed.risk_percent_used, 1.0)
+
+    def test_h1_plus_stop_buffer_uses_own_tf_atr(self):
+        base = ie._neely_stop_loss("BTCUSDT", 100.0, 98.0, 1, "M15", 0.5, atr_tf=4.0, tick=0.1)
+        h4 = ie._neely_stop_loss("BTCUSDT", 100.0, 98.0, 1, "H4", 0.5, atr_tf=4.0, tick=0.1)
+        self.assertAlmostEqual(base[0], 97.8)
+        self.assertAlmostEqual(base[1], 0.2)
+        # 0.30*ATR(H4)=1.2 ограничен половиной расстояния до инвалидации (1.0).
+        self.assertAlmostEqual(h4[0], 97.0)
+        self.assertAlmostEqual(h4[1], 1.0)
 
     def test_m5_signals_disabled(self):
         p = _pat()

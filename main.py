@@ -36,12 +36,10 @@ def _apply_cloud_env() -> None:
             if p.lstrip("-").isdigit():
                 register_chat_id(int(p))
     for ek, ck in {
-        "GOLD_DEPOSIT_USD": "gold_deposit_usd",
         "BTC_DEPOSIT_USD": "btc_deposit_usd",
         "ETH_DEPOSIT_USD": "eth_deposit_usd",
         "CRYPTO_RISK_USD": "crypto_risk_usd",
         "RISK_PERCENT": "risk_percent",
-        "GOLD_BROKER_OFFSET_USD": "gold_broker_offset_usd",
     }.items():
         v = os.environ.get(ek, "").strip()
         if v:

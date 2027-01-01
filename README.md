@@ -1,6 +1,6 @@
-# Волновой Telegram-бот Нили (NEoWave): Золото, Биткоин, Эфир
+# Волновой Telegram-бот Нили (NEoWave): только крипта (BTC, ETH, топ-30 BingX)
 
-Автоматический сигнальный бот по системе **Гленна Нили (NEoWave)** для **Золота (`XAUUSD`)**, **Биткоина (`BTC-USDT`)** и **Эфира (`ETH-USDT`)**:
+Автоматический сигнальный бот по системе **Гленна Нили (NEoWave)** для **Биткоина (`BTC-USDT`)**, **Эфира (`ETH-USDT`)** и **топ-30 USDT-перпов BingX по обороту за 24 часа** (только крипта: золото, серебро и стейблкоины исключены):
 
 - Волновая разметка на **D1 / 288m / H1 / M15**: импульс, терминал, плоскость, зигзаг, сжимающийся и расширяющийся треугольники, диаметрик, симметрик и сложные коррекции.
 - Подтверждение паттернов по **MEW гл. 6/10** на закрытых свечах (двухстадийные правила; сложные коррекции — через терминальную стандартную коррекцию).
@@ -8,9 +8,26 @@
 - Сигналы только по подтверждённому паттерну (стадия 1+), приоритет стадии `pass`, затем M15 → H1 → 288m → D1; вход по цене рядом с закрытием M15, стоп за экстремумом отмены паттерна + буфер, цели 1R / 2R / 3R.
 - Ведение сделок 24/7: TP1/БУ → TP2 → TP3 / стоп, вход на BingX, авто-БУ, статистика, риск $, ценовые алерты.
 
+## Шлюз day-trader-crypto
+
+Каждый новый сигнал перед журналированием, кнопкой BingX и отправкой в Telegram (автосканер, топ-30, ручной разбор и `/signal`) детерминированно проверяется скиллом `day-trader-crypto` (BingX USDT perpetual, публичные данные, без ордеров):
+
+- сигнал передаётся как `crypto.py --symbol <ТИКЕР>-USDT --side long|short --level <entry> --stop price:<stop> --target-r 2 --no-news`;
+- проходят только свежие входы: `timer.status == "triggered"` и валидный план (стоп/цель/объём);
+- таймаут, ошибка запуска, невалидный JSON, отсутствие скилла — **fail-closed** (сигнал не отправляется);
+- результат кэшируется на текущий 5-минутный бар; сигналы по не-BingX инструментам (золото, серебро, стейблкоины) блокируются сразу.
+
+Переменные окружения шлюза:
+
+- `DAY_TRADER_CRYPTO_DIR` — путь к папке скилла с `crypto.py` (приоритет); по умолчанию `~/.agents/skills/day-trader-crypto`;
+- `DAY_TRADER_CRYPTO_BUNDLE_B64` — base64 от `tar.gz` папки `day-trader-crypto/` для облака без диска (Render); файлы скилла в репозиторий не кладутся;
+- `DAY_TRADER_CRYPTO_TIMEOUT` — таймаут вызова в секундах (по умолчанию 45);
+- `DAY_TRADER_CRYPTO_CACHE_SEC` — время кэша результата в секундах (по умолчанию 45);
+- `DAY_TRADER_CRYPTO_MIN_NET_R` — необязательный порог `mean_net_R` из Time Machine (если задан и расчёт есть, отрицательный/меньший перевес блокирует сигнал).
+
 ## Команды
 
-`/start` · `/gold` · `/btc` · `/eth` · `/waves` · `/signal` · `/trades` · `/stats` · `/alerts` · `/risk` · `/bingx` · `/leverage` · `/offset` · `/settings` · `/help`
+`/start` · `/btc` · `/eth` · `/coin` · `/top` · `/signal` · `/trades` · `/stats` · `/alerts` · `/risk` · `/bingx` · `/leverage` · `/settings` · `/help`
 
 ## Запуск
 
@@ -20,4 +37,4 @@ python main.py --headless    # серверный режим 24/7 + /health
 python -m unittest discover -s . -p "test_*.py"
 ```
 
-Деплой: `render.yaml` (Docker, health check `/health`, переменные `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TZ_OFFSET_HOURS` и др.).
+Деплой: `render.yaml` (Docker, health check `/health`, переменные `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TZ_OFFSET_HOURS` и др.; для шлюза — `DAY_TRADER_CRYPTO_BUNDLE_B64` или `DAY_TRADER_CRYPTO_DIR`).

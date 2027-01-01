@@ -55,8 +55,8 @@ class NeelySignalTests(unittest.TestCase):
         self.assertEqual(setup[5], -1)
 
     def test_adaptation_is_labelled_as_non_formal(self):
-        data = N(asset="XAUUSD", display_name="Золото", last_price=100.0, futures_price=None, futures_source_label="")
-        cfg = {"risk_percent": 1.0, "crypto_risk_usd": 30.0, "gold_deposit_usd": 1000.0}
+        data = N(asset="SOLUSDT", display_name="SOL (USDT)", last_price=100.0, futures_price=None, futures_source_label="")
+        cfg = {"risk_percent": 1.0, "crypto_risk_usd": 30.0, "btc_deposit_usd": 1000.0}
         s = ie._build_neely_signal(
             data, cfg, "M15", _pat(inval=99.0),
             {"ruleId": "R", "detail": "D", "adaptationIds": ["ADAPTATION_COMPLEX_TERMINAL_TAIL"]},
@@ -91,9 +91,9 @@ class NeelySignalTests(unittest.TestCase):
         self.assertFalse(ie._entry_price_ok(99.5, 100.0, 1.0))
 
     def test_stage1_halves_risk_usd(self):
-        data = N(asset="XAUUSD", display_name="Золото", last_price=100.0, futures_price=None,
+        data = N(asset="BTCUSDT", display_name="Биткоин", last_price=100.0, futures_price=None,
                  futures_source_label="")
-        cfg = {"risk_percent": 1.0, "crypto_risk_usd": 30.0, "gold_deposit_usd": 1000.0}
+        cfg = {"risk_percent": 1.0, "crypto_risk_usd": 30.0, "btc_deposit_usd": 1000.0}
         watch = ie._build_neely_signal(
             data, cfg, "M15", _pat(inval=99.0), {}, "watch", 1, 1, 100.0, 1.0, 0.05,
         )
@@ -148,8 +148,8 @@ class NeelySignalTests(unittest.TestCase):
         self.assertNotIn("0.02", s.reasons_ru[2])
 
     def test_signal_levels_from_pattern_extreme_both_sides(self):
-        data = N(asset="XAUUSD", display_name="Золото", last_price=100.0, futures_price=None, futures_source_label="")
-        cfg = {"risk_percent": 1.0, "crypto_risk_usd": 30.0, "gold_deposit_usd": 1000.0}
+        data = N(asset="BTCUSDT", display_name="Биткоин", last_price=100.0, futures_price=None, futures_source_label="")
+        cfg = {"risk_percent": 1.0, "crypto_risk_usd": 30.0, "btc_deposit_usd": 1000.0}
         long_sig = ie._build_neely_signal(
             data, cfg, "M15", _pat(inval=99.0), {"ruleId": "R", "detail": "D"}, "watch", 1, 1, 100.0, 1.0, 0.05
         )

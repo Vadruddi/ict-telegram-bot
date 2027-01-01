@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """
-Модуль загрузки синхронизированных котировок для ICT-бота:
-- Основные сигнальные активы: Золото (XAUUSD) и Биткоин (BTC-USDT).
-- Коррелирующие активы для ICT SMT Divergence: Серебро (XAGUSD) и Эфир (ETH-USDT).
-Таймфреймы ICT Top-Down: D1, H4, H1, M15, M5, M1.
+Модуль загрузки синхронизированных котировок для волнового бота Нили (только крипта):
+- Биткоин (BTC-USDT) и Эфир (ETH-USDT), SMT друг по другу.
+- Любая USDT-монета по тикеру; коррелирующий актив для SMT — BTC (для BTC — ETH).
+- Топ-30 USDT-перпов BingX по обороту за 24ч (без золота, серебра и стейблкоинов).
+Таймфреймы: D1, 288m, H4, H1, M15, M5, M1.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ class Bar:
 
 @dataclass
 class ICTAssetData:
-    asset: str                      # "XAUUSD" или "BTCUSDT"
+    asset: str                      # "BTCUSDT", "ETHUSDT" или другой *USDT
     display_name: str
     source_label: str
     last_price: float
@@ -40,7 +41,7 @@ class ICTAssetData:
     bars_m15: List[Bar]
     bars_m5: List[Bar]
     bars_m1: List[Bar]
-    # Коррелирующий актив для расчёта SMT Divergence (XAGUSD для Золота, ETHUSDT для BTC)
+    # Коррелирующий актив для расчёта SMT Divergence (ETHUSDT для BTC, BTCUSDT для остальных)
     smt_asset: str
     smt_display_name: str
     smt_last_price: float
@@ -119,6 +120,29 @@ def _fetch_binance_spot(symbol: str, interval: str, limit: int = 300) -> List[Ba
             volume=float(row[5]),
         )
         for row in r.json()
+    ]
+    bars.sort(key=lambda b: b.timestamp)
+    return bars
+
+
+def _fetch_bingx_swap(symbol: str, interval: str, limit: int = 300) -> List[Bar]:
+    url = "https://open-api.bingx.com/openApi/swap/v3/quote/klines"
+    r = _SESSION.get(url, params={"symbol": symbol, "interval": interval, "limit": limit}, timeout=12)
+    r.raise_for_status()
+    payload = r.json()
+    rows = payload.get("data") or []
+    if payload.get("code") != 0 or not rows:
+        raise RuntimeError(f"BingX Perp {symbol} error: {payload}")
+    bars = [
+        Bar(
+            timestamp=int(row["time"]) // 1000,
+            open=float(row["open"]),
+            high=float(row["high"]),
+            low=float(row["low"]),
+            close=float(row["close"]),
+            volume=float(row.get("volume", 0.0) or 0.0),
+        )
+        for row in rows
     ]
     bars.sort(key=lambda b: b.timestamp)
     return bars
@@ -271,7 +295,7 @@ def fetch_eth_with_btc_smt() -> ICTAssetData:
 
 
 # =====================================================================
-# ТОП-30 МОНЕТ ПО ОБЪЁМУ ЗА 24Ч (Binance Spot, резерв — BingX Spot)
+# ТОП-30 USDT-ПЕРПОВ BINGX ПО ОБЪЁМУ ЗА 24Ч (только крипта)
 # =====================================================================
 
 _EXCLUDED_TOP_BASES = {
@@ -279,50 +303,70 @@ _EXCLUDED_TOP_BASES = {
     "USD1", "XUSD", "FRAX", "USDE", "USDS", "GHO", "EUR", "EURC", "EURI", "AEUR",
     "GBP", "AUD", "TRY", "BRL", "ARS", "USD", "UST", "USTC", "XAUT", "PAXG",
 }
+_METAL_TAGS = ("XAU", "XAG", "GOLD", "SILVER")
+
+
+def is_crypto_base(base: str) -> bool:
+    """True для обычной криптомонеты; стейблкоины и золото/серебро отсекаются."""
+    b = str(base or "").upper()
+    if not (2 <= len(b) <= 12) or not b.isalnum():
+        return False
+    if b in _EXCLUDED_TOP_BASES:
+        return False
+    return not any(tag in b for tag in _METAL_TAGS)
+
+
+def _bingx_swap_tickers() -> List[Dict[str, object]]:
+    r = _SESSION.get("https://open-api.bingx.com/openApi/swap/v2/quote/ticker", timeout=15)
+    r.raise_for_status()
+    payload = r.json()
+    if payload.get("code") not in (0, "0"):
+        raise RuntimeError(f"BingX ticker error: {payload.get('code')} {payload.get('msg')}")
+    rows = payload.get("data") or []
+    return rows if isinstance(rows, list) else [rows]
+
+
+def _bingx_swap_contracts() -> Dict[str, Dict[str, object]]:
+    r = _SESSION.get("https://open-api.bingx.com/openApi/swap/v2/quote/contracts", timeout=15)
+    r.raise_for_status()
+    payload = r.json()
+    if payload.get("code") not in (0, "0"):
+        return {}
+    rows = payload.get("data") or []
+    if not isinstance(rows, list):
+        return {}
+    return {str(c.get("symbol") or "").upper(): c for c in rows if isinstance(c, dict)}
 
 
 def fetch_top_volume_assets(limit: int = 30) -> List[Tuple[str, str, float]]:
-    """Топ USDT-монет по обороту за 24 часа: [(asset, display_name, quote_volume_usd), ...]."""
-    best: Dict[str, float] = {}
+    """Топ USDT-перпов BingX по обороту за 24ч: [(asset, display_name, quote_volume_usd), ...]."""
+    rows = _bingx_swap_tickers()
     try:
-        r = _SESSION.get("https://api.binance.com/api/v3/ticker/24hr", timeout=15)
-        r.raise_for_status()
-        for item in r.json():
-            sym = str(item.get("symbol") or "").upper()
-            if not sym.endswith("USDT") or len(sym) <= 4:
-                continue
-            base = sym[:-4]
-            if not (2 <= len(base) <= 12) or not base.isalnum() or base in _EXCLUDED_TOP_BASES:
-                continue
-            try:
-                qv = float(item.get("quoteVolume") or 0.0)
-            except (TypeError, ValueError):
-                continue
-            if qv > 0:
-                best[base] = max(best.get(base, 0.0), qv)
+        contracts = _bingx_swap_contracts()
     except Exception:
-        best = {}
-    if not best:
+        contracts = {}
+    best: Dict[str, float] = {}
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        sym = str(item.get("symbol") or "").upper()
+        if not sym.endswith("-USDT") or len(sym) <= 5:
+            continue
+        if contracts:
+            spec = contracts.get(sym)
+            if spec is None or str(spec.get("status", 1)) != "1":
+                continue
+        base = sym[:-5]
+        if not is_crypto_base(base):
+            continue
         try:
-            r = _SESSION.get("https://open-api.bingx.com/openApi/spot/v1/ticker/24hr", timeout=15)
-            r.raise_for_status()
-            payload = r.json()
-            for item in payload.get("data") or []:
-                sym = str(item.get("symbol") or "").upper()
-                if not sym.endswith("-USDT") or len(sym) <= 5:
-                    continue
-                base = sym[:-5]
-                if not (2 <= len(base) <= 12) or not base.isalnum() or base in _EXCLUDED_TOP_BASES:
-                    continue
-                try:
-                    qv = float(item.get("quoteVolume") or 0.0)
-                except (TypeError, ValueError):
-                    continue
-                if qv > 0:
-                    best[base] = max(best.get(base, 0.0), qv)
-        except Exception:
-            best = {}
-    ranked = sorted(best.items(), key=lambda kv: kv[1], reverse=True)[: max(1, int(limit))]
+            qv = float(item.get("quoteVolume") or 0.0)
+            px = float(item.get("lastPrice") or item.get("price") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if qv > 0 and px > 0:
+            best[base] = max(best.get(base, 0.0), qv)
+    ranked = sorted(best.items(), key=lambda kv: (-kv[1], kv[0]))[: max(1, int(limit))]
     return [(f"{base}USDT", f"{base} (USDT)", qv) for base, qv in ranked]
 
 
@@ -335,19 +379,25 @@ def normalize_coin_query(query: str) -> Tuple[str, str, str]:
     raw = "".join(ch for ch in str(query or "").upper() if ch.isalnum())
     if raw.endswith("USDT") and len(raw) > 4:
         raw = raw[:-4]
-    if not (2 <= len(raw) <= 12) or not raw.isalnum():
-        raise ValueError("Введите тикер монеты (2–12 символов), например: SOL, DOGE, XRP")
+    if not is_crypto_base(raw):
+        raise ValueError("Только криптомонеты (USDT): золото, серебро и стейблкоины не поддерживаются. Пример: SOL, DOGE, XRP")
     return raw, f"{raw}-USDT", f"{raw}USDT"
 
 
 def fetch_crypto_last_price(query: str) -> Optional[float]:
-    """Быстрая последняя цена спота по тикеру (BingX Spot, резерв Binance Spot)."""
+    """Быстрая последняя цена по тикеру (BingX Spot, резерв — BingX Perp, затем Binance Spot)."""
     try:
         _raw, bx_sym, bn_sym = normalize_coin_query(query)
     except ValueError:
         return None
     try:
         bars = _fetch_bingx_spot(bx_sym, "1m", 2)
+        if bars:
+            return float(bars[-1].close)
+    except Exception:
+        pass
+    try:
+        bars = _fetch_bingx_swap(bx_sym, "1m", 2)
         if bars:
             return float(bars[-1].close)
     except Exception:
@@ -374,15 +424,24 @@ def fetch_crypto_asset(query: str) -> ICTAssetData:
         source = f"BingX Spot ({bx_sym})"
     except Exception:
         try:
-            d1 = _fetch_binance_spot(bn_sym, "1d", 160)
-            h4 = _fetch_binance_spot(bn_sym, "4h", 200)
-            h1 = _fetch_binance_spot(bn_sym, "1h", 500)
-            m15 = _fetch_binance_spot(bn_sym, "15m", 500)
-            m5 = _fetch_binance_spot(bn_sym, "5m", 500)
-            m1 = _fetch_binance_spot(bn_sym, "1m", 500)
-            source = f"Binance Spot ({bn_sym})"
-        except Exception as e:
-            raise RuntimeError(f"Монета {base} не найдена на BingX и Binance") from e
+            d1 = _fetch_bingx_swap(bx_sym, "1d", 160)
+            h4 = _fetch_bingx_swap(bx_sym, "4h", 200)
+            h1 = _fetch_bingx_swap(bx_sym, "1h", 500)
+            m15 = _fetch_bingx_swap(bx_sym, "15m", 500)
+            m5 = _fetch_bingx_swap(bx_sym, "5m", 500)
+            m1 = _fetch_bingx_swap(bx_sym, "1m", 500)
+            source = f"BingX Perp ({bx_sym})"
+        except Exception:
+            try:
+                d1 = _fetch_binance_spot(bn_sym, "1d", 160)
+                h4 = _fetch_binance_spot(bn_sym, "4h", 200)
+                h1 = _fetch_binance_spot(bn_sym, "1h", 500)
+                m15 = _fetch_binance_spot(bn_sym, "15m", 500)
+                m5 = _fetch_binance_spot(bn_sym, "5m", 500)
+                m1 = _fetch_binance_spot(bn_sym, "1m", 500)
+                source = f"Binance Spot ({bn_sym})"
+            except Exception as e:
+                raise RuntimeError(f"Монета {base} не найдена на BingX и Binance") from e
 
     fut_price, fut_src = _fetch_crypto_futures_price(bx_sym, bn_sym)
 
@@ -425,187 +484,4 @@ def fetch_crypto_asset(query: str) -> ICTAssetData:
         fetched_at=time.time(),
         futures_price=round(fut_price, 8) if fut_price is not None else None,
         futures_source_label=fut_src,
-    )
-
-
-# =====================================================================
-# METALS (GOLD XAUUSD + SILVER XAGUSD)
-# =====================================================================
-
-def _fetch_swissquote_mid(instrument: str) -> Optional[float]:
-    try:
-        r = _SESSION.get(
-            f"https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/{instrument}",
-            timeout=8,
-        )
-        r.raise_for_status()
-        arr = r.json()
-        p = arr[0]["spreadProfilePrices"][0]
-        return (float(p["bid"]) + float(p["ask"])) / 2.0
-    except Exception:
-        return None
-
-
-def _fetch_bingx_swap(symbol: str, interval: str, limit: int = 300) -> List[Bar]:
-    url = "https://open-api.bingx.com/openApi/swap/v3/quote/klines"
-    r = _SESSION.get(url, params={"symbol": symbol, "interval": interval, "limit": limit}, timeout=12)
-    r.raise_for_status()
-    payload = r.json()
-    if payload.get("code") != 0 or not payload.get("data"):
-        raise RuntimeError(f"BingX Swap {symbol} error: {payload}")
-    bars = [
-        Bar(
-            timestamp=int(row["time"]) // 1000,
-            open=float(row["open"]),
-            high=float(row["high"]),
-            low=float(row["low"]),
-            close=float(row["close"]),
-            volume=float(row.get("volume", 0.0)),
-        )
-        for row in payload["data"]
-    ]
-    bars.sort(key=lambda b: b.timestamp)
-    return bars
-
-
-def _fetch_gate_swap(contract: str, interval: str, limit: int = 300) -> List[Bar]:
-    url = "https://api.gateio.ws/api/v4/futures/usdt/candlesticks"
-    r = _SESSION.get(url, params={"contract": contract, "interval": interval, "limit": limit}, timeout=12)
-    r.raise_for_status()
-    bars = [
-        Bar(
-            timestamp=int(row["t"]),
-            open=float(row["o"]),
-            high=float(row["h"]),
-            low=float(row["l"]),
-            close=float(row["c"]),
-            volume=float(row.get("v", 0.0)),
-        )
-        for row in r.json()
-    ]
-    bars.sort(key=lambda b: b.timestamp)
-    return bars
-
-
-def _shift_bars(bars: List[Bar], delta: float, decimals: int = 2) -> List[Bar]:
-    if abs(delta) < 1e-6:
-        return bars
-    return [
-        Bar(
-            timestamp=b.timestamp,
-            open=round(b.open + delta, decimals),
-            high=round(b.high + delta, decimals),
-            low=round(b.low + delta, decimals),
-            close=round(b.close + delta, decimals),
-            volume=b.volume,
-        )
-        for b in bars
-    ]
-
-
-def fetch_gold_with_silver_smt() -> ICTAssetData:
-    cfg = load_settings()
-    used_bingx_gold = False
-    try:
-        d1 = _fetch_bingx_swap("NCCOGOLD2USD-USDT", "1d", 160)
-        h4 = _fetch_bingx_swap("NCCOGOLD2USD-USDT", "4h", 200)
-        h1 = _fetch_bingx_swap("NCCOGOLD2USD-USDT", "1h", 500)
-        m15 = _fetch_bingx_swap("NCCOGOLD2USD-USDT", "15m", 500)
-        m5 = _fetch_bingx_swap("NCCOGOLD2USD-USDT", "5m", 500)
-        m1 = _fetch_bingx_swap("NCCOGOLD2USD-USDT", "1m", 500)
-        source = "Forex Spot XAUUSD"
-        used_bingx_gold = True
-    except Exception:
-        d1 = _fetch_gate_swap("XAU_USDT", "1d", 160)
-        h4 = _fetch_gate_swap("XAU_USDT", "4h", 200)
-        h1 = _fetch_gate_swap("XAU_USDT", "1h", 500)
-        m15 = _fetch_gate_swap("XAU_USDT", "15m", 500)
-        m5 = _fetch_gate_swap("XAU_USDT", "5m", 500)
-        m1 = _fetch_gate_swap("XAU_USDT", "1m", 500)
-        source = "Spot XAUUSD Reserve"
-
-    # Живая цена бессрочного фьючерса золота на BingX (NCCOGOLD2USD-USDT) для фьючерсного стопа и ордеров
-    raw_last = m1[-1].close if m1 else m15[-1].close
-    gold_fut_price: Optional[float] = None
-    gold_fut_src = ""
-    try:
-        r_g = _SESSION.get(
-            "https://open-api.bingx.com/openApi/swap/v2/quote/price",
-            params={"symbol": "NCCOGOLD2USD-USDT"},
-            timeout=8,
-        )
-        r_g.raise_for_status()
-        pg = r_g.json()
-        if pg.get("code") == 0 and pg.get("data") and pg["data"].get("price") is not None:
-            gold_fut_price = round(float(pg["data"]["price"]), 2)
-            gold_fut_src = "BingX фьючерс"
-    except Exception:
-        pass
-    if gold_fut_price is None and used_bingx_gold and raw_last > 0:
-        gold_fut_price = round(raw_last, 2)
-        gold_fut_src = "BingX фьючерс"
-
-    # Калибровка Золота к межбанку Swissquote + ручной сдвиг брокера
-    delta = 0.0
-    if cfg.get("use_swissquote_spot_calibration", True):
-        sq_gold = _fetch_swissquote_mid("XAU/USD")
-        if sq_gold is not None and abs(sq_gold - raw_last) < 80.0:
-            delta += sq_gold - raw_last
-            source = "Forex Spot XAUUSD (Interbank + SMT XAG)"
-    delta += float(cfg.get("gold_broker_offset_usd", 0.0))
-    if abs(delta) >= 0.01:
-        d1 = _shift_bars(d1, delta, 2)
-        h4 = _shift_bars(h4, delta, 2)
-        h1 = _shift_bars(h1, delta, 2)
-        m15 = _shift_bars(m15, delta, 2)
-        m5 = _shift_bars(m5, delta, 2)
-        m1 = _shift_bars(m1, delta, 2)
-
-    # Коррелирующий актив Серебро (XAGUSD) для SMT Divergence
-    try:
-        xag_h1 = _fetch_bingx_swap("NCCOXAG2USD-USDT", "1h", 200)
-        xag_m15 = _fetch_bingx_swap("NCCOXAG2USD-USDT", "15m", 240)
-    except Exception:
-        try:
-            xag_h1 = _fetch_gate_swap("XAG_USDT", "1h", 200)
-            xag_m15 = _fetch_gate_swap("XAG_USDT", "15m", 240)
-        except Exception:
-            xag_h1, xag_m15 = [], []
-
-    if xag_m15 and cfg.get("use_swissquote_spot_calibration", True):
-        sq_silver = _fetch_swissquote_mid("XAG/USD")
-        if sq_silver is not None and abs(sq_silver - xag_m15[-1].close) < 5.0:
-            sd = sq_silver - xag_m15[-1].close
-            xag_h1 = _shift_bars(xag_h1, sd, 3)
-            xag_m15 = _shift_bars(xag_m15, sd, 3)
-
-    comb288: Dict[int, Bar] = {b.timestamp: b for b in aggregate_bars(h1, 17280)}
-    m15_288 = aggregate_bars(m15, 17280)
-    # Пропускаем самый первый (неполный на стыке) бакет из m15, чтобы не затереть полный бар из H1
-    for b in m15_288[1:]:
-        comb288[b.timestamp] = b
-    b288 = [comb288[k] for k in sorted(comb288.keys())]
-
-    last_p = m1[-1].close if m1 else m15[-1].close
-    xag_last = xag_m15[-1].close if xag_m15 else (xag_h1[-1].close if xag_h1 else 0.0)
-    return ICTAssetData(
-        asset="XAUUSD",
-        display_name="Золото (XAUUSD Spot)",
-        source_label=source,
-        last_price=round(last_p, 2),
-        bars_d1=d1,
-        bars_288m=b288,
-        bars_h4=h4,
-        bars_h1=h1,
-        bars_m15=m15,
-        bars_m5=m5,
-        bars_m1=m1,
-        smt_asset="XAGUSD",
-        smt_display_name="Серебро (XAGUSD)",
-        smt_last_price=round(xag_last, 3),
-        smt_bars_h1=xag_h1,
-        smt_bars_m15=xag_m15,
-        fetched_at=time.time(),
-        futures_price=gold_fut_price,
-        futures_source_label=gold_fut_src,
     )

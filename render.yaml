@@ -11,8 +11,6 @@ services:
         sync: false
       - key: TZ_OFFSET_HOURS
         value: "3"
-      - key: GOLD_DEPOSIT_USD
-        value: "1000"
       - key: BTC_DEPOSIT_USD
         value: "1000"
       - key: RISK_PERCENT

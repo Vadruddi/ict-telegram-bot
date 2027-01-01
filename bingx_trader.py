@@ -2,10 +2,8 @@
 """
 Модуль исполнения ордеров на BingX Perpetual Futures (USDT-M и демо-счёт VST) для волнового бота Нили.
 - Работает по кнопке под сигналом (никакого авто-входа без нажатия трейдера!).
-- Поддерживает 3 самые ликвидные пары BingX:
-    BTCUSDT -> BTC-USDT
-    ETHUSDT -> ETH-USDT
-    XAUUSD  -> NCCOGOLD2USD-USDT (спред $0.01, суточный объём > $1.2B)
+- Поддерживает криптопары BingX USDT-M (только крипта, без золота и серебра):
+    BTCUSDT -> BTC-USDT, ETHUSDT -> ETH-USDT, любая монета из топ-30 -> <ТИКЕР>-USDT
 - Автоматически определяет режим позиций аккаунта (Hedge или One-Way).
 - Ставит ISOLATED маржу, настроенное плечо (по умолчанию 20x — безопасно для стопа до 1.5%),
   открывает MARKET-вход, выставляет STOP_MARKET на 100% объёма и 3 LIMIT-тейка (1/3 + 1/3 + 1/3).
@@ -31,11 +29,11 @@ from urllib.parse import urlencode
 import requests
 
 from config import DB_PATH, load_settings
+from data_feed import is_crypto_base
 
 SYMBOL_MAP: Dict[str, str] = {
     "BTCUSDT": "BTC-USDT",
     "ETHUSDT": "ETH-USDT",
-    "XAUUSD": "NCCOGOLD2USD-USDT",
 }
 
 LIVE_BASE = "https://open-api.bingx.com"
@@ -320,19 +318,6 @@ def get_live_futures_price(symbol: str) -> float:
     return float(payload["data"]["price"])
 
 
-def _fetch_live_spot_gold_mid() -> Optional[float]:
-    try:
-        r = requests.get(
-            "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD",
-            timeout=6,
-        )
-        r.raise_for_status()
-        p = r.json()[0]["spreadProfilePrices"][0]
-        return (float(p["bid"]) + float(p["ask"])) / 2.0
-    except Exception:
-        return None
-
-
 def get_position_mode() -> str:
     payload = _api_request("GET", "/openApi/swap/v1/positionSide/dual", signed=True)
     if payload.get("code") != 0:
@@ -478,7 +463,7 @@ def split_take_profit_qtys(
 
 def prepare_order_plan(rec: PendingSignalRecord) -> OrderPlan:
     symbol = SYMBOL_MAP.get(rec.asset)
-    if not symbol and rec.asset.endswith("USDT") and len(rec.asset) > 8:
+    if not symbol and rec.asset.endswith("USDT") and is_crypto_base(rec.asset[:-4]):
         symbol = f"{rec.asset[:-4]}-USDT"
     if not symbol:
         return OrderPlan(ok=False, error_ru=f"Инструмент {rec.asset} не сопоставлен с парой BingX.")
@@ -500,14 +485,6 @@ def prepare_order_plan(rec: PendingSignalRecord) -> OrderPlan:
         if not gate_ok:
             return OrderPlan(ok=False, error_ru=gate_reason)
 
-    # Защита по выходным для золота (Форекс-рынок золота закрыт с Пт 22:00 до Вс 23:00 UTC)
-    now_utc = datetime.datetime.now(datetime.timezone.utc)
-    if rec.asset == "XAUUSD" and ((now_utc.weekday() == 4 and now_utc.hour >= 22) or now_utc.weekday() == 5 or (now_utc.weekday() == 6 and now_utc.hour < 23)):
-        return OrderPlan(
-            ok=False,
-            error_ru="Сейчас выходной (Форекс-рынок золота закрыт Пт 22:00 – Вс 23:00 UTC). Открытие золота на BingX заблокировано до понедельника.",
-        )
-
     try:
         spec = get_contract_spec(symbol)
         live_fut = get_live_futures_price(symbol)
@@ -519,12 +496,6 @@ def prepare_order_plan(rec: PendingSignalRecord) -> OrderPlan:
     basis = 0.0
     if rec.futures_basis is not None:
         basis = float(rec.futures_basis)
-    elif rec.asset == "XAUUSD":
-        live_spot_xau = _fetch_live_spot_gold_mid()
-        if live_spot_xau is not None and live_spot_xau > 0:
-            basis = live_fut - live_spot_xau
-        elif rec.futures_price is not None and rec.futures_price > 0:
-            basis = rec.futures_price - rec.entry_price
     elif rec.futures_price is not None and rec.futures_price > 0:
         basis = rec.futures_price - rec.entry_price
 
@@ -684,7 +655,7 @@ def format_order_plan_html(plan: OrderPlan) -> str:
         if is_auto_be_enabled()
         else "<i>Авто-БУ выключен — трейлинг и перевод в БУ вы ведёте вручную в приложении BingX.</i>"
     )
-    pair_disp = f"{plan.symbol} (GOLD(XAU)-USDT)" if plan.symbol == "NCCOGOLD2USD-USDT" else plan.symbol
+    pair_disp = plan.symbol
     return (
         f"🧾 <b>ПОДТВЕРЖДЕНИЕ ВХОДА НА BINGX</b>\n"
         f"Режим: <b>{mode_lbl}</b>  |  Позиции: <b>{plan.position_mode}</b>\n"
@@ -1084,7 +1055,7 @@ def format_status_html() -> str:
             "• <code>BINGX_API_KEY</code>\n"
             "• <code>BINGX_API_SECRET</code>\n"
             "• <code>BINGX_LEVERAGE=20</code> <i>(по умолчанию 20x, реальный счёт USDT)</i>\n\n"
-            "<b>Пары BingX:</b> BTC-USDT, ETH-USDT, NCCOGOLD2USD-USDT (самое ликвидное золото)."
+            "<b>Пары BingX:</b> BTC-USDT, ETH-USDT и любые криптопары из топ-30 по объёму (только крипта)."
         )
     try:
         bal = get_balance()
@@ -1112,7 +1083,7 @@ def format_status_html() -> str:
             f"• Режим позиций: <b>{pos_mode}</b>\n"
             f"• Маржа / плечо: <b>{get_configured_margin_mode()} {get_configured_leverage()}x</b>\n"
             f"• Авто-БУ и очистка: <b>{auto_be_lbl}</b> (под контролем: {managed_cnt})\n"
-            f"• Пары: <code>BTC-USDT</code>, <code>ETH-USDT</code>, <code>NCCOGOLD2USD-USDT</code> (GOLD(XAU)-USDT)\n\n"
+            f"• Пары: <code>BTC-USDT</code>, <code>ETH-USDT</code> и любые криптопары из топ-30 по объёму (только крипта)\n\n"
             f"<b>Открытые позиции:</b>\n{pos_block}"
         )
     except Exception as e:

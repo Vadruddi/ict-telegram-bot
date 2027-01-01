@@ -33,6 +33,7 @@ from chart_renderer import render_wave_chart
 from config import load_settings, register_chat_id, save_settings, update_setting
 from data_feed import fetch_btc_with_eth_smt, fetch_crypto_asset, fetch_crypto_last_price, fetch_eth_with_btc_smt, fetch_top_volume_assets
 from ict_engine import FullICTAnalysis, ICTTradeSignal, analyze_ict_full, price_decimals
+from skill_gate import check_signal
 from profit_protection import (
     add_price_alert,
     can_open_new_signal,
@@ -62,7 +63,7 @@ BOT_MENU_COMMANDS: List[Dict[str, str]] = [
     {"command": "btc", "description": "Биткоин: волновой разбор Нили"},
     {"command": "eth", "description": "Эфир: волновой разбор Нили"},
     {"command": "coin", "description": "Другая монета: волновой разбор по тикеру"},
-    {"command": "top", "description": "Топ-30 монет по объёму за 24ч и статус сканера"},
+    {"command": "top", "description": "Топ-30 USDT-перпов BingX по объёму за 24ч и статус сканера"},
     {"command": "trades", "description": "Активные сделки: текущий статус, цена и P/L"},
     {"command": "help", "description": "Памятка: правила Нили"},
 ]
@@ -320,13 +321,26 @@ class ICTBotService:
         self._chat_asset[chat_id] = a.data.asset
         self.send_chart(chat_id, a, tf, a.data.display_name, reply_markup=kb)
         self.send_text(chat_id, format_full_digest_html(a), reply_markup=kb)
-        if a.signal is not None and tf in a.signal.entry_timeframe:
+        if a.signal is not None and tf in a.signal.entry_timeframe and self._signal_gate(a.signal, a):
             try:
                 self._journal_new_signal(a.signal, a)
             except Exception as e:
                 self.log(f"[VahaTrade] Журнал сигнала {asset}: {e}")
             entry_kb = self._build_bingx_entry_keyboard(a.signal, a)
             self.send_text(chat_id, format_signal_message_html(a.signal, a), reply_markup=entry_kb)
+
+    def _signal_gate(self, sig: ICTTradeSignal, analysis: FullICTAnalysis) -> bool:
+        """Пропуск сигнала через скилл day-trader-crypto; любая ошибка — блок."""
+        try:
+            res = check_signal(sig)
+        except Exception as e:
+            self.log(f"[Гейт day-trader-crypto] {getattr(sig, 'asset', '?')}: ошибка гейта — {e}")
+            return False
+        if not res.allowed:
+            self.log(f"[Гейт day-trader-crypto] {getattr(sig, 'asset', '?')}: сигнал отклонён — {res.reason}")
+            return False
+        self.log(f"[Гейт day-trader-crypto] {getattr(sig, 'asset', '?')}: пропущен — {res.reason}")
+        return True
 
     def _journal_new_signal(self, sig: ICTTradeSignal, analysis: FullICTAnalysis) -> Optional[Path]:
         """Register a fresh signal and enqueue its YouNote card; returns the bot chart path."""
@@ -391,7 +405,7 @@ class ICTBotService:
         self._poll_thread.start()
         self._scan_thread.start()
         self._top_scan_thread.start()
-        self.log(f"Волновой бот Нили @{self.bot_username} запущен! Сканируем BTC, ETH и топ-30 монет по объёму (D1/H4/H1/M15/M5).")
+        self.log(f"Волновой бот Нили @{self.bot_username} запущен! Сканируем BTC, ETH и топ-30 USDT-перпов BingX по объёму (только крипта; D1/H4/H1/M15/M5).")
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -480,6 +494,8 @@ class ICTBotService:
             if bar_ts:
                 self._last_signal_m15_ts[asset] = bar_ts
             if allow_new:
+                if not self._signal_gate(sig, analysis):
+                    return
                 cp_wave = None
                 journal_failed = False
                 try:
@@ -873,6 +889,8 @@ class ICTBotService:
                     a = self.run_single_asset_analysis(asset)
                     any_analysis = True
                     if a.signal:
+                        if not self._signal_gate(a.signal, a):
+                            continue
                         found = True
                         cp_wave = None
                         try:
@@ -926,7 +944,7 @@ class ICTBotService:
                 self.send_text(chat_id, "⚠️ Не удалось получить список топ-30 по объёму за 24ч.", reply_markup=kb)
                 return
             lines = [
-                "📡 <b>ТОП-30 МОНЕТ ПО ОБЪЁМУ ЗА 24Ч</b>",
+                "📡 <b>ТОП-30 USDT-ПЕРПОВ BINGX ПО ОБЪЁМУ ЗА 24Ч</b>",
                 f"<i>Сканер проверяет их по кругу на D1 / H4 / H1 / M15 / M5; монет в списке: {len(top)}.</i>",
                 "",
             ]

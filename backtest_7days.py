@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-Честный пошаговый (Walk-Forward, БЕЗ заглядывания в будущее) 7-дневный бэктест ICT-бота:
-- Золото (XAUUSD) с реальным историческим SMT по Серебру (XAGUSD).
+Честный пошаговый (Walk-Forward, БЕЗ заглядывания в будущее) 7-дневный бэктест ICT-бота (только крипта):
 - Биткоин (BTC-USDT) с реальным историческим SMT по Эфиру (ETH-USDT).
+- Эфир (ETH-USDT) с реальным историческим SMT по Биткоину (BTC-USDT).
 - Проверка TP1 (+1.25R -> перевод стопа в БУ), TP2 (+2.20R -> стоп на TP1), TP3 (>= +3.2R) и Стоп-лосса по минутным свечам M1.
 """
 
@@ -17,7 +17,7 @@ from typing import Dict, List, Optional, Tuple
 import requests
 
 from config import BASE_DIR, load_settings, update_setting
-from data_feed import Bar, ICTAssetData, _fetch_swissquote_mid, _shift_bars, aggregate_bars
+from data_feed import Bar, ICTAssetData, aggregate_bars
 from ict_engine import analyze_ict_full
 
 _S = requests.Session()
@@ -285,57 +285,44 @@ def simulate_asset(
 
 
 def main() -> None:
-    print("1/4 Загрузка истории Золота (XAUUSD) за 7+ суток...", flush=True)
-    g_d1 = fetch_bingx_swap_paginated("NCCOGOLD2USD-USDT", "1d", 90, 86400)
-    g_h4 = fetch_bingx_swap_paginated("NCCOGOLD2USD-USDT", "4h", 200, 14400)
-    g_h1 = fetch_bingx_swap_paginated("NCCOGOLD2USD-USDT", "1h", 400, 3600)
-    g_m15 = fetch_bingx_swap_paginated("NCCOGOLD2USD-USDT", "15m", 900, 900)
-    g_m1 = fetch_bingx_swap_paginated("NCCOGOLD2USD-USDT", "1m", 10500, 60)
-
-    sq = _fetch_swissquote_mid("XAU/USD")
-    if sq and g_m1 and abs(sq - g_m1[-1].close) < 80.0:
-        dlt = sq - g_m1[-1].close
-        g_d1, g_h4, g_h1, g_m15, g_m1 = (_shift_bars(x, dlt, 2) for x in (g_d1, g_h4, g_h1, g_m15, g_m1))
-
-    print("2/4 Загрузка истории Серебра (XAGUSD) для исторического SMT...", flush=True)
-    s_h1 = fetch_bingx_swap_paginated("NCCOXAG2USD-USDT", "1h", 400, 3600)
-    s_m15 = fetch_bingx_swap_paginated("NCCOXAG2USD-USDT", "15m", 900, 900)
-
-    print("3/4 Загрузка истории Биткоина (BTC-USDT) за 7+ суток...", flush=True)
+    print("1/4 Загрузка истории Биткоина (BTC-USDT) за 7+ суток...", flush=True)
     b_d1 = fetch_bingx_spot_paginated("BTC-USDT", "1d", 90, 86400)
     b_h4 = fetch_bingx_spot_paginated("BTC-USDT", "4h", 200, 14400)
     b_h1 = fetch_bingx_spot_paginated("BTC-USDT", "1h", 400, 3600)
     b_m15 = fetch_bingx_spot_paginated("BTC-USDT", "15m", 900, 900)
     b_m1 = fetch_bingx_spot_paginated("BTC-USDT", "1m", 10500, 60)
 
-    print("4/4 Загрузка истории Эфира (ETH-USDT) для исторического SMT...", flush=True)
+    print("2/4 Загрузка истории Эфира (ETH-USDT) за 7+ суток...", flush=True)
+    e_d1 = fetch_bingx_spot_paginated("ETH-USDT", "1d", 90, 86400)
+    e_h4 = fetch_bingx_spot_paginated("ETH-USDT", "4h", 200, 14400)
     e_h1 = fetch_bingx_spot_paginated("ETH-USDT", "1h", 400, 3600)
     e_m15 = fetch_bingx_spot_paginated("ETH-USDT", "15m", 900, 900)
+    e_m1 = fetch_bingx_spot_paginated("ETH-USDT", "1m", 10500, 60)
 
     out_report = {}
     for sens in ("neely",):
         print(f"\n=== РЕЖИМ ФИЛЬТРА ICT: {sens.upper()} ===", flush=True)
         for day_only, lbl in ((True, "daytime_8_23"), (False, "full_24_7")):
-            gt = simulate_asset("XAUUSD", "Золото", "XAGUSD", "Серебро", g_d1, g_h4, g_h1, g_m15, g_m1, s_h1, s_m15, day_only)
             bt_list = simulate_asset("BTCUSDT", "Биткоин", "ETHUSDT", "Эфир", b_d1, b_h4, b_h1, b_m15, b_m1, e_h1, e_m15, day_only)
-            all_t = gt + bt_list
+            eth_list = simulate_asset("ETHUSDT", "Эфир", "BTCUSDT", "Биткоин", e_d1, e_h4, e_h1, e_m15, e_m1, b_h1, b_m15, day_only)
+            all_t = bt_list + eth_list
             w = sum(1 for t in all_t if t.realized_r > 0)
             l = sum(1 for t in all_t if t.realized_r <= 0)
             wr = round(100.0 * w / len(all_t), 1) if all_t else 0.0
             tot_r = round(sum(t.realized_r for t in all_t), 2)
             tot_u = round(sum(t.realized_usd for t in all_t), 2)
-            gr = round(sum(t.realized_r for t in gt), 2)
-            gw = sum(1 for t in gt if t.realized_r > 0)
             br = round(sum(t.realized_r for t in bt_list), 2)
             bw = sum(1 for t in bt_list if t.realized_r > 0)
+            er = round(sum(t.realized_r for t in eth_list), 2)
+            ew = sum(1 for t in eth_list if t.realized_r > 0)
             print(
                 f"  [{lbl:12s}] Сделок: {len(all_t):2d} (W:{w:2d} / L:{l:2d}) | WR: {wr:5.1f}% | "
-                f"Итог: {tot_r:+6.2f}R (${tot_u:+6.2f}) | XAU: {gr:+5.2f}R ({gw}/{len(gt)}) | BTC: {br:+5.2f}R ({bw}/{len(bt_list)})",
+                f"Итог: {tot_r:+6.2f}R (${tot_u:+6.2f}) | BTC: {br:+5.2f}R ({bw}/{len(bt_list)}) | ETH: {er:+5.2f}R ({ew}/{len(eth_list)})",
                 flush=True,
             )
             out_report[f"{sens}_{lbl}"] = {
                 "closed": len(all_t), "wins": w, "losses": l, "wr": wr, "total_r": tot_r, "total_usd": tot_u,
-                "gold_trades": [asdict(t) for t in gt], "btc_trades": [asdict(t) for t in bt_list],
+                "btc_trades": [asdict(t) for t in bt_list], "eth_trades": [asdict(t) for t in eth_list],
             }
 
     (BASE_DIR / "backtest_7days_result.json").write_text(json.dumps(out_report, ensure_ascii=False, indent=2), encoding="utf-8")

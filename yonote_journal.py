@@ -141,7 +141,7 @@ def signal_title(method,sig):
     if method not in ("ICT","NEoWave"): raise ValueError("Invalid method")
     if sig.direction not in (-1,1): raise ValueError("Invalid direction")
     asset=str(getattr(sig,"asset","") or "")
-    symbol={"BTCUSDT":"BTC-USDT","ETHUSDT":"ETH-USDT","XAUUSD":"XAUUSD"}.get(asset)
+    symbol=asset[:-4] + "-USDT" if asset.endswith("USDT") and len(asset) > 4 else None
     if symbol is None and asset.endswith("USDT") and len(asset)>4:
         symbol=f"{asset[:-4]}-USDT"
     if symbol is None: raise ValueError("Unknown asset")

@@ -149,6 +149,73 @@ class ActiveTradesButtonTests(unittest.TestCase):
         self.assertNotIn("39.430 (+0.00R)", html2)
 
 
+class SignalGateTests(unittest.TestCase):
+    def setUp(self):
+        from skill_gate import GateResult
+        self.GateResult = GateResult
+        with patch.object(tb, "init_db"):
+            self.svc = tb.ICTBotService(log_callback=lambda m: None)
+        self.sig = N(
+            setup_key="setup-g", signal_id="NEELY_SOLUSDT_L_1", asset="SOLUSDT",
+            display_name="SOL (USDT)", direction=1, direction_str="LONG (ПОКУПКА)",
+            entry_timeframe="M15 (закрытая свеча, подтверждение Нили)",
+            entry_price=100.0, stop_loss=95.0, tp1=105.0, tp2=110.0, tp3=115.0,
+            tp_mode=3,
+        )
+        self.analysis = N(signal=self.sig, closed_m15_ts=0)
+        self.svc._seeded_assets.add("SOLUSDT")
+
+    def _run(self, gate_result, allow_new=True):
+        with patch.object(tb, "evaluate_trade_management", return_value=[]), \
+             patch.object(tb, "evaluate_price_alerts", return_value=[]), \
+             patch.object(tb, "is_setup_seen", return_value=False), \
+             patch.object(tb, "can_open_new_signal", return_value=True), \
+             patch.object(tb, "check_signal", return_value=gate_result), \
+             patch.object(tb, "register_new_signal") as reg, \
+             patch.object(tb, "mark_setup_seen") as mark, \
+             patch.object(self.svc, "_journal_new_signal") as journal, \
+             patch.object(tb, "format_signal_message_html", return_value="sig-msg"), \
+             patch.object(self.svc, "_build_bingx_entry_keyboard", return_value={}), \
+             patch.object(self.svc, "broadcast_text") as bt, \
+             patch.object(self.svc, "broadcast_photo_and_text") as bp:
+            self.svc._process_analysis_signals(
+                self.analysis, "SOLUSDT", {}, True, allow_new, strict_fresh_bar=False)
+        return reg, mark, journal, bt, bp
+
+    def test_blocked_signal_is_not_sent_journaled_or_marked_seen(self):
+        reg, mark, journal, bt, bp = self._run(self.GateResult(False, "timer_waiting"))
+        reg.assert_not_called()
+        mark.assert_not_called()
+        journal.assert_not_called()
+        bt.assert_not_called()
+        bp.assert_not_called()
+
+    def test_allowed_signal_is_sent(self):
+        with patch.object(tb, "render_wave_chart", return_value=Path("chart.png")):
+            reg, mark, journal, bt, bp = self._run(self.GateResult(True, "triggered:long@100.5"))
+        journal.assert_called_once()
+        bp.assert_called_once()
+        bt.assert_called_once()
+
+
+class SignalGateManualPathTests(unittest.TestCase):
+    def setUp(self):
+        with patch.object(tb, "init_db"):
+            self.svc = tb.ICTBotService(log_callback=lambda m: None)
+
+    def test_manual_signal_path_blocks_signal_card_when_gate_rejects(self):
+        from skill_gate import GateResult
+        sig = N(asset="SOLUSDT", direction=1, direction_str="LONG", entry_timeframe="M15",
+                setup_key="sk", signal_id="id", display_name="SOL")
+        analysis = N(signal=sig)
+        with patch.object(tb, "check_signal", return_value=GateResult(False, "timer_waiting")):
+            self.assertFalse(self.svc._signal_gate(sig, analysis))
+        with patch.object(tb, "check_signal", side_effect=RuntimeError("boom")):
+            self.assertFalse(self.svc._signal_gate(sig, analysis))
+        with patch.object(tb, "check_signal", return_value=GateResult(True, "triggered")):
+            self.assertTrue(self.svc._signal_gate(sig, analysis))
+
+
 class CloudEnvTests(unittest.TestCase):
     def test_quiet_mode_env_enables_24_7_and_hours(self):
         import config, main, tempfile

@@ -390,7 +390,7 @@ def render_wave_chart(
     while draw.textlength(status_text, font=st_font) > 250:
         st_font = font(getattr(st_font, "size", 23) - 1, True)
     draw.text((1436, 42), status_text, font=st_font, fill=status_color, anchor="mm")
-    unit = "USD" if asset == "XAUUSD" else "USDT"
+    unit = "USDT"
     draw.text((1572, 88), f"{_fmt_p(asset, cur_price)} {unit}", font=font(23, True), fill=C["text"], anchor="rs")
 
     # ================= PLOT BACKGROUND =================

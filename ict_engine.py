@@ -106,16 +106,9 @@ def _compute_atr(bars: List[Bar], period: int = 14) -> float:
     return sum(trs[-period:]) / min(period, len(trs))
 
 
-def is_gold_forex_weekend(now_utc: Optional[datetime.datetime] = None) -> bool:
-    """Форекс-рынок золота (XAUUSD) закрыт с пятницы 22:00 UTC до воскресенья 23:00 UTC."""
-    dt = now_utc or datetime.datetime.now(datetime.timezone.utc)
-    wd, hr = dt.weekday(), dt.hour
-    return (wd == 4 and hr >= 22) or wd == 5 or (wd == 6 and hr < 23)
-
-
 def price_decimals(asset: str, p: float) -> int:
-    """Знаков после запятой для цены: BTC/ETH/XAU — как раньше, другие монеты — по величине цены."""
-    if asset in ("XAUUSD", "ETHUSDT"):
+    """Знаков после запятой для цены: BTC/ETH — как раньше, другие монеты — по величине цены."""
+    if asset == "ETHUSDT":
         return 2
     if asset == "BTCUSDT":
         return 1
@@ -322,8 +315,7 @@ def _build_neely_signal(
         fixed_usd = max(1.0, round(fixed_usd * _STAGE1_RISK_MULT, 2))
         used_risk = used_risk * _STAGE1_RISK_MULT
     dep = float(
-        cfg.get("gold_deposit_usd", 1000.0) if asset == "XAUUSD"
-        else (cfg.get("eth_deposit_usd", 1000.0) if asset == "ETHUSDT" else cfg.get("btc_deposit_usd", 1000.0))
+        cfg.get("eth_deposit_usd", 1000.0) if asset == "ETHUSDT" else cfg.get("btc_deposit_usd", 1000.0)
     )
     risk_usd, pos_lbl = _format_position_size(asset, entry, stop_loss, dep, used_risk, direction=direction, fixed_risk_usd=fixed_usd)
 
@@ -424,8 +416,8 @@ def analyze_ict_full(data: ICTAssetData, btc_top_down_dir: Optional[int] = None)
     _ = btc_top_down_dir  # параметр оставлен для совместимости вызовов; межрыночные гейты удалены
     cfg = load_settings()
     asset = data.asset
-    if asset in ("XAUUSD", "BTCUSDT", "ETHUSDT"):
-        tick = 0.05 if asset == "XAUUSD" else (0.1 if asset == "ETHUSDT" else 1.0)
+    if asset in ("BTCUSDT", "ETHUSDT"):
+        tick = 0.1 if asset == "ETHUSDT" else 1.0
     else:
         tick = 10.0 ** -price_decimals(asset, data.last_price)
     now_ts = float(data.fetched_at or time.time())

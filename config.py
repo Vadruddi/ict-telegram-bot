@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Конфигурация и хранилище настроек волнового Telegram-бота Нили (Золото, Биткоин, Эфир).
+Конфигурация и хранилище настроек волнового Telegram-бота Нили (только крипта: Биткоин, Эфир, топ-30 USDT-перпов BingX).
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "telegram_token": "",
     "chat_ids": [],
     "owner_chat_id": None,
-    "gold_deposit_usd": 1000.0,
     "btc_deposit_usd": 1000.0,
     "eth_deposit_usd": 1000.0,
     "crypto_risk_usd": 30.0,
@@ -43,8 +42,6 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     # Символы и калибровка
     "btc_spot_symbol": "BTC-USDT",
     "eth_spot_symbol": "ETH-USDT",
-    "gold_broker_offset_usd": 0.0,
-    "use_swissquote_spot_calibration": True,
 }
 
 _LOCK = threading.RLock()

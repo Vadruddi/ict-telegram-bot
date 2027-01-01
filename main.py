@@ -15,6 +15,7 @@ import os
 import signal
 import threading
 import time
+import urllib.request
 from typing import Optional
 
 from bingx_trader import is_configured as bingx_is_configured, is_test_mode as bingx_is_test_mode
@@ -129,12 +130,35 @@ def _start_health_server(svc: ICTBotService, port: int) -> Optional[http.server.
         return None
 
 
+def _start_keepalive(interval_sec: int = 600) -> None:
+    """Пинг своего /health, чтобы бесплатный web-service Render не засыпал без входящего трафика."""
+    if os.environ.get("KEEPALIVE_ENABLED", "1").strip().lower() in ("0", "false", "no", "off"):
+        return
+    base = (os.environ.get("KEEPALIVE_URL") or os.environ.get("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
+    if not base:
+        return
+    url = base + "/health"
+
+    def _loop() -> None:
+        while True:
+            time.sleep(interval_sec)
+            try:
+                with urllib.request.urlopen(url, timeout=20) as resp:
+                    resp.read()
+            except Exception as e:
+                print(f"[Keepalive] ping pending ({type(e).__name__})", flush=True)
+
+    threading.Thread(target=_loop, name="ICTKeepalive", daemon=True).start()
+    print(f"Keepalive запущен: {url} каждые {interval_sec}с", flush=True)
+
+
 def run_headless() -> None:
     _apply_cloud_env()
     svc = ICTBotService()
     svc.start()
     port_str = os.environ.get("PORT", "7860").strip()
     srv = _start_health_server(svc, int(port_str)) if port_str.isdigit() and int(port_str) > 0 else None
+    _start_keepalive()
     stop_flag = threading.Event()
 
     def _on_sig(signum, frame):

@@ -96,8 +96,20 @@ class SkillGateTests(unittest.TestCase):
         self.assertIn("short", args)
         self.assertIn("price:105", args)
 
-    def test_waiting_or_past_trigger_is_blocked(self):
-        for status in ("waiting", "past_trigger", "expired", "forming", "incomplete_session", "error"):
+    def test_past_trigger_passes_with_valid_plan(self):
+        with self._env(_payload(status="past_trigger")):
+            res = sg.check_signal(_sig())
+        self.assertTrue(res.allowed, res.reason)
+        self.assertIn("past_trigger", res.reason)
+
+    def test_past_trigger_with_invalid_plan_is_blocked(self):
+        with self._env(_payload(status="past_trigger", sl=96.0)):
+            res = sg.check_signal(_sig())
+        self.assertFalse(res.allowed)
+        self.assertTrue(res.reason.startswith("plan_rejected"), res.reason)
+
+    def test_waiting_or_expired_is_blocked(self):
+        for status in ("waiting", "expired", "forming", "incomplete_session", "error"):
             sg.clear_cache()
             with self.subTest(status=status), self._env(_payload(status=status)):
                 res = sg.check_signal(_sig())

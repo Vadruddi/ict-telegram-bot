@@ -4,9 +4,11 @@
 
 Каждый сигнал бота перед отправкой в Telegram детерминированно проверяется
 установленным скиллом day-trader-crypto (BingX USDT perpetual, только публичные
-данные, без ордеров). Проходят только свежие входы: timer.status == "triggered"
-и валидный план (стоп/цель/объём). Любая ошибка, таймаут или отсутствие скилла —
-fail-closed (сигнал не отправляется).
+данные, без ордеров). Проходят сигналы, у которых таймер скилла подтвердил
+уровень входа в текущей UTC-сессии: timer.status == "triggered" (свежий пробой
+на последнем закрытом 5м баре) или "past_trigger" (уровень уже пробит закрытием
+5м бара ранее в этой сессии), и валидный план (стоп/цель/объём). Любая ошибка,
+таймаут или отсутствие скилла — fail-closed (сигнал не отправляется).
 
 Расположение скилла:
   DAY_TRADER_CRYPTO_DIR        — путь к папке со crypto.py (приоритет);
@@ -173,7 +175,7 @@ def _parse_result(payload: Any, symbol: str, side: str, stop: float) -> GateResu
         return GateResult(False, f"skill_symbol_mismatch:{res.get('symbol')}")
     timer = res.get("timer") if isinstance(res.get("timer"), dict) else {}
     status = str(timer.get("status") or "missing")
-    if status != "triggered":
+    if status not in ("triggered", "past_trigger"):
         return GateResult(False, f"timer_{status}")
     if timer.get("side") != side:
         return GateResult(False, f"side_mismatch:{timer.get('side')}")
@@ -194,7 +196,7 @@ def _parse_result(payload: Any, symbol: str, side: str, stop: float) -> GateResu
     trigger = timer.get("trigger_close")
     return GateResult(
         True,
-        f"triggered:{side}@{trigger} plan={float(plan['entry']):g}/{float(plan['sl']):g}/{float(plan['target']):g}",
+        f"{status}:{side}@{trigger} plan={float(plan['entry']):g}/{float(plan['sl']):g}/{float(plan['target']):g}",
     )
 
 

@@ -4,11 +4,13 @@
 
 Каждый сигнал бота перед отправкой в Telegram детерминированно проверяется
 установленным скиллом day-trader-crypto (BingX USDT perpetual, только публичные
-данные, без ордеров). Проходят сигналы, у которых таймер скилла подтвердил
-уровень входа в текущей UTC-сессии: timer.status == "triggered" (свежий пробой
-на последнем закрытом 5м баре) или "past_trigger" (уровень уже пробит закрытием
-5м бара ранее в этой сессии), и валидный план (стоп/цель/объём). Любая ошибка,
-таймаут или отсутствие скилла — fail-closed (сигнал не отправляется).
+данные, без ордеров). Скилл должен отработать без ошибок и вернуть результат по
+нужному символу и стороне; если у таймера скилла есть план (triggered /
+past_trigger), план проверяется (стоп/цель/объём). Статусы таймера waiting /
+expired / forming не блокируют сигнал: ORB-таймер скилла — отдельная стратегия,
+и входы волнового бота не обязаны совпадать с его пробоями. Любая ошибка,
+таймаут, невалидный JSON, incomplete_session или отсутствие скилла — fail-closed
+(сигнал не отправляется).
 
 Расположение скилла:
   DAY_TRADER_CRYPTO_DIR        — путь к папке со crypto.py (приоритет);
@@ -175,14 +177,30 @@ def _parse_result(payload: Any, symbol: str, side: str, stop: float) -> GateResu
         return GateResult(False, f"skill_symbol_mismatch:{res.get('symbol')}")
     timer = res.get("timer") if isinstance(res.get("timer"), dict) else {}
     status = str(timer.get("status") or "missing")
-    if status not in ("triggered", "past_trigger"):
+    if status in ("error", "incomplete_session", "missing"):
         return GateResult(False, f"timer_{status}")
     if timer.get("side") != side:
         return GateResult(False, f"side_mismatch:{timer.get('side')}")
     plan = timer.get("plan")
-    if not _plan_valid(plan, side, stop):
-        err = timer.get("plan_error") or "invalid_plan"
-        return GateResult(False, f"plan_rejected:{err}")
+    if status in ("triggered", "past_trigger"):
+        if not _plan_valid(plan, side, stop):
+            err = timer.get("plan_error") or "invalid_plan"
+            return GateResult(False, f"plan_rejected:{err}")
+        trigger = timer.get("trigger_close")
+        detail = (
+            f"{status}:{side}@{trigger} "
+            f"plan={float(plan['entry']):g}/{float(plan['sl']):g}/{float(plan['target']):g}"
+        )
+    elif status in ("waiting", "expired", "forming"):
+        # Таймер скилла — отдельная ORB-стратегия: уровень входа бота ещё не
+        # пробит закрытием 5м бара (или пробит вне сессии). Это не повод
+        # отклонять сигнал волнового бота; если план всё же есть — проверяем.
+        if plan is not None and not _plan_valid(plan, side, stop):
+            err = timer.get("plan_error") or "invalid_plan"
+            return GateResult(False, f"plan_rejected:{err}")
+        detail = f"timer_{status}:{side} (сигнал Нили пропущен, ORB-таймер скилла не требовался)"
+    else:
+        return GateResult(False, f"timer_{status}")
     tm = res.get("time_machine") if isinstance(res.get("time_machine"), dict) else {}
     net_r = tm.get("mean_net_R") if tm.get("status") == "ok" else None
     min_net = os.environ.get("DAY_TRADER_CRYPTO_MIN_NET_R", "").strip()
@@ -193,11 +211,7 @@ def _parse_result(payload: Any, symbol: str, side: str, stop: float) -> GateResu
             threshold = None
         if threshold is not None and float(net_r) < threshold:
             return GateResult(False, f"net_r_below_{threshold:g}:{float(net_r):.3f}")
-    trigger = timer.get("trigger_close")
-    return GateResult(
-        True,
-        f"{status}:{side}@{trigger} plan={float(plan['entry']):g}/{float(plan['sl']):g}/{float(plan['target']):g}",
-    )
+    return GateResult(True, detail)
 
 
 def _run_skill(skill_dir: Path, symbol: str, side: str, entry: float, stop: float, timeout: float) -> GateResult:

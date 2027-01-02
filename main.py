@@ -87,6 +87,8 @@ def _start_health_server(svc: ICTBotService, port: int) -> Optional[http.server.
             btc = svc.latest_analysis.get("BTCUSDT")
             eth = svc.latest_analysis.get("ETHUSDT")
             extra = sorted(k for k in svc.latest_analysis.keys() if k not in ("BTCUSDT", "ETHUSDT"))
+            ts_values = list(svc.latest_analysis_ts.values())
+            last_scan_age = round(time.time() - max(ts_values), 1) if ts_values else None
             body = json.dumps(
                 {
                     "status": "ok",
@@ -101,6 +103,8 @@ def _start_health_server(svc: ICTBotService, port: int) -> Optional[http.server.
                     "bingx_mode": "VST_DEMO" if bingx_is_test_mode() else "USDT_LIVE",
                     "btcusdt_price": btc.data.last_price if btc else None,
                     "ethusdt_price": eth.data.last_price if eth else None,
+                    "scanned_assets": len(svc.latest_analysis),
+                    "last_scan_age_sec": last_scan_age,
                     "other_assets": extra,
                 },
                 ensure_ascii=False,

@@ -108,10 +108,24 @@ class SkillGateTests(unittest.TestCase):
         self.assertFalse(res.allowed)
         self.assertTrue(res.reason.startswith("plan_rejected"), res.reason)
 
-    def test_waiting_or_expired_is_blocked(self):
-        for status in ("waiting", "expired", "forming", "incomplete_session", "error"):
+    def test_waiting_expired_forming_pass_without_plan(self):
+        for status in ("waiting", "expired", "forming"):
+            p = _payload(status=status)
+            p["results"][0]["timer"].pop("plan", None)
+            p["results"][0]["time_machine"] = {"status": "no_plan"}
             sg.clear_cache()
-            with self.subTest(status=status), self._env(_payload(status=status)):
+            with self.subTest(status=status), self._env(p):
+                res = sg.check_signal(_sig())
+            self.assertTrue(res.allowed, res.reason)
+            self.assertIn(f"timer_{status}", res.reason)
+
+    def test_error_or_incomplete_session_is_blocked(self):
+        for status in ("incomplete_session", "error", "missing"):
+            sg.clear_cache()
+            p = _payload(status=status) if status != "missing" else _payload()
+            if status == "missing":
+                p["results"][0]["timer"].pop("status", None)
+            with self.subTest(status=status), self._env(p):
                 res = sg.check_signal(_sig())
             self.assertFalse(res.allowed)
             self.assertEqual(res.reason, f"timer_{status}")

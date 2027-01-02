@@ -210,5 +210,44 @@ class JournalTests(unittest.TestCase):
         self.assertEqual(endpoints,["documents.info","documents.info","documents.list","documents.list","documents.create","documents.update"])
         self.assertEqual(api.call.call_args_list[4].args[1]["parentDocumentId"],"p")
         self.assertTrue(api.call.call_args_list[5].args[1]["append"])
+    def test_create_timeout_reuses_card_committed_by_yonote(self):
+        import requests
+        d=N(source_label="spot"); s=sig(); title=yj.signal_title("ICT",s)
+        api=Mock(); api.call.side_effect=[
+            {"data":{"id":"p","title":"ICT","parentDocumentId":"r","collectionId":"c"}},
+            {"data":{"id":"r","title":"OpenWawes","parentDocumentId":None,"collectionId":"c"}},
+            {"data":[]},{"data":[]},
+            requests.Timeout("read timed out"),
+            {"data":[{"id":"new","title":title}]},
+            {"data":{"id":"new","parentDocumentId":"p","collectionId":"c"}},
+            {"data":{}}]
+        f=ch.Frame("M15",900,bars(20,900),[],[],[],[],"demo")
+        with patch.object(yj,"YonoteAPI",return_value=api),patch.object(yj.time,"sleep"),\
+             patch.object(ch,"capture_frames",return_value=[f]),patch.object(ch,"render_chart",return_value=b"png"),\
+             patch.object(yj,"upload_png",return_value="https://example/image") as upload:
+            result=yj.publish_signal("ICT",s,N(data=d),("token","base","r","p",{"storage"}))
+        self.assertEqual(result,"created, 1 charts")
+        self.assertEqual(upload.call_count,1)
+        create_calls=[c for c in api.call.call_args_list if c.args[0]=="documents.create"]
+        self.assertEqual(len(create_calls),1)
+    def test_create_timeout_retries_when_card_not_committed(self):
+        import requests
+        d=N(source_label="spot"); api=Mock()
+        api.call.side_effect=[
+            {"data":{"id":"p","title":"ICT","parentDocumentId":"r","collectionId":"c"}},
+            {"data":{"id":"r","title":"OpenWawes","parentDocumentId":None,"collectionId":"c"}},
+            {"data":[]},{"data":[]},
+            requests.Timeout("read timed out"),
+            {"data":[]},
+            {"data":{"id":"new","parentDocumentId":"p","collectionId":"c"}},
+            {"data":{}}]
+        f=ch.Frame("M15",900,bars(20,900),[],[],[],[],"demo")
+        with patch.object(yj,"YonoteAPI",return_value=api),patch.object(yj.time,"sleep"),\
+             patch.object(ch,"capture_frames",return_value=[f]),patch.object(ch,"render_chart",return_value=b"png"),\
+             patch.object(yj,"upload_png",return_value="https://example/image"):
+            result=yj.publish_signal("ICT",sig(),N(data=d),("token","base","r","p",{"storage"}))
+        self.assertEqual(result,"created, 1 charts")
+        create_calls=[c for c in api.call.call_args_list if c.args[0]=="documents.create"]
+        self.assertEqual(len(create_calls),2)
 
 if __name__=='__main__': unittest.main()

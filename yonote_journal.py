@@ -112,9 +112,10 @@ class YonoteAPI:
                             "attachments.create","documents.update"}:
             raise ValueError("Unsupported journal operation")
         import requests
+        timeout=(5,45) if endpoint=="documents.create" else (5,25)
         r=requests.post(self.base+"/api/"+endpoint,json=payload,
             headers={"Authorization":"Bearer "+self.token,"Accept":"application/json"},
-            timeout=(5,25),allow_redirects=False)
+            timeout=timeout,allow_redirects=False)
         if not 200<=r.status_code<300:
             raise RuntimeError(f"Yonote {endpoint} HTTP {r.status_code}")
         result=r.json()
@@ -297,6 +298,27 @@ def signal_body(method,sig,analysis):
     lines.extend(["", "## Графики на момент сигнала", charts_note])
     return "\n\n".join(lines[:6])+"\n"+"\n".join(lines[6:])
 
+def _create_card(api, parent, name, body, collection, *, attempts=4):
+    """POST documents.create; on a timeout re-check the title before retrying.
+
+    YouNote sometimes commits a create but times out the response. Retrying blind
+    would duplicate the card, so each retry first looks for the card by title.
+    """
+    payload={"title":name,"text":body,"collectionId":collection,
+             "parentDocumentId":parent,"publish":True}
+    for attempt in range(attempts):
+        try:
+            return api.call("documents.create",payload)["data"]
+        except requests.RequestException as exc:
+            if not _transient(exc) or attempt==attempts-1:
+                raise
+            print(f"[VahaTrade] card create: {type(exc).__name__}; retry {attempt+1}/{attempts-1}",flush=True)
+            time.sleep(2**attempt*2)
+            found=_retry_network(lambda: find_existing(api,parent,name),"duplicate check")
+            if found:
+                return api.call("documents.info",{"id":found})["data"]
+
+
 def _append_links(api, docid, links):
     # Retry a lost response only after checking the actual persisted image IDs.
     # A successful append may have happened even if the request raised ConnectionError.
@@ -353,9 +375,7 @@ def publish_signal(method,sig,analysis,cfg,*,original_png=None,on_doc=None):
     # Recheck after rendering, to reduce collisions with manually submitted MCP cards.
     if find_existing(api,parent,name):
         return "duplicate (no writes)"
-    # No automatic retry of this POST after a timeout; duplicate check guards later attempts.
-    doc=api.call("documents.create",{"title":name,"text":body,"collectionId":collection,
-                 "parentDocumentId":parent,"publish":True})["data"]
+    doc=_create_card(api,parent,name,body,collection)
     docid=doc["id"]
     if doc.get("parentDocumentId")!=parent or doc.get("collectionId")!=collection:
         raise ValueError("Created document outside expected scope; stopped")
@@ -386,9 +406,32 @@ def publish_signal(method,sig,analysis,cfg,*,original_png=None,on_doc=None):
     return f"created, {len(links)} charts"+detail
 
 
+_retry_attempts={}
+_RETRY_DELAYS=(10,20,30,60,60,120,120,180,180,300,300)
+
+
+def _schedule_retry(item, key):
+    attempt=_retry_attempts.get(key,0)+1
+    if attempt>len(_RETRY_DELAYS):
+        _retry_attempts.pop(key,None)
+        print("[VahaTrade] Journal delivery gave up after retries; card is missing.",flush=True)
+        return
+    _retry_attempts[key]=attempt
+    delay=_RETRY_DELAYS[attempt-1]
+    def _again():
+        try:
+            _queue.put_nowait(item)
+        except queue.Full:
+            _schedule_retry(item,key)
+    t=threading.Timer(delay,_again)
+    t.daemon=True
+    t.start()
+
+
 def _run():
     while True:
-        method,sig,analysis,cfg,original_png=_queue.get()
+        item=_queue.get()
+        method,sig,analysis,cfg,original_png=item
         try:
             def _remember(doc):
                 try:
@@ -397,9 +440,15 @@ def _run():
                 except Exception:
                     pass
             print("[VahaTrade] "+publish_signal(method,sig,analysis,cfg,original_png=original_png,on_doc=_remember),flush=True)
+            _retry_attempts.pop(getattr(sig,"signal_id","") or getattr(sig,"setup_key",""),None)
         except Exception as exc:
             # Do not log request URLs, body, keys, or signed form credentials.
-            print(f"[VahaTrade] Journal delivery failed ({type(exc).__name__}); check the card before retry.",flush=True)
+            key=getattr(sig,"signal_id","") or getattr(sig,"setup_key","")
+            if _transient(exc):
+                print(f"[VahaTrade] Journal delivery failed ({type(exc).__name__}); retry scheduled.",flush=True)
+                _schedule_retry(item,key)
+            else:
+                print(f"[VahaTrade] Journal delivery failed ({type(exc).__name__}); check the card before retry.",flush=True)
         finally:
             _queue.task_done()
 
